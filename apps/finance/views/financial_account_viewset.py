@@ -84,6 +84,29 @@ class FinancialAccountViewSet(BaseViewSet):
         )
         return self.isolate_queryset(qs)
 
+    def isolate_queryset(self, qs):
+        """
+        Aplica aislamiento multi-tenant a las consultas de Cuentas Financieras.
+        Si la peticion opera en el contexto de la empresa 1 (organizacion primaria),
+        FinancialAccountSelector ya aplico el filtro seguro que incluye cuentas
+        historicas no asignadas (company_id IS NULL). Para otras empresas o
+        contextos multi-empresa no especificados, delega a BaseViewSet.
+        """
+        if qs is None:
+            return qs
+        request = getattr(self, "request", None)
+        if not request:
+            return qs
+
+        company_id = getattr(request, "company_id", None)
+        if not company_id and hasattr(self, "get_company_id"):
+            company_id = self.get_company_id(request)
+
+        if company_id == 1:
+            return qs
+
+        return super().isolate_queryset(qs)
+
     def get_serializer_class(self):
         if self.action == "list":
             return FinancialAccountListSerializer

@@ -21,6 +21,10 @@ import sys
 import django
 
 # Setup django environment if executed directly
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 if not os.environ.get("DJANGO_SETTINGS_MODULE"):
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.production")
     django.setup()
@@ -30,6 +34,8 @@ from django.db import transaction
 from apps.cash.models import CashRegister, CashSession
 from apps.categories.models import Category
 from apps.customers.models import Customer
+from apps.company_info.models import CompanyInfo
+from apps.finance.models import FinancialAccount
 from apps.invoices.models import Invoice, InvoiceTemplate
 from apps.products.models import Product
 from apps.purchases.models import Purchase
@@ -47,6 +53,7 @@ MODELS_TO_AUDIT = [
     ("InvoiceTemplate", InvoiceTemplate, "id", True),  # True = Legitimately nullable
     ("CashRegister", CashRegister, "id_cash_register", False),
     ("CashSession", CashSession, "id_cash_session", False),
+    ("FinancialAccount", FinancialAccount, "id_financial_account", False),
 ]
 
 
@@ -137,6 +144,25 @@ def audit_orphan_records(dry_run: bool = True):
             if cs.cash_register and cs.cash_register.company_id:
                 cs.company_id = cs.cash_register.company_id
                 cs.save(update_fields=["company"])
+                reconciled_count += 1
+            else:
+                ambiguous_count += 1
+
+        # 5. Reconciliar FinancialAccounts creadas previamente a la arquitectura multi-empresa
+        for fa in FinancialAccount.all_objects.filter(company__isnull=True):
+            company_found = None
+            first_mov = fa.movements.filter(category__company__isnull=False).first()
+            if first_mov and first_mov.category and first_mov.category.company_id:
+                company_found = first_mov.category.company_id
+
+            if not company_found:
+                primary_company = CompanyInfo.objects.order_by("id_company").first()
+                if primary_company:
+                    company_found = primary_company.pk
+
+            if company_found:
+                fa.company_id = company_found
+                fa.save(update_fields=["company"])
                 reconciled_count += 1
             else:
                 ambiguous_count += 1
