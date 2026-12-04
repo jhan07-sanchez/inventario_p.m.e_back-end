@@ -79,9 +79,10 @@ class DashboardMetricsService:
         """
         clean_cid = _clean_company_id(company_id)
         for key in _SALES_CACHE_KEYS + _INVENTORY_CACHE_KEYS:
-            django_cache.delete(key)
             if clean_cid is not None:
                 django_cache.delete(f"{key}_company_{clean_cid}")
+            else:
+                django_cache.delete(key)
 
     @staticmethod
     def invalidate_inventory_cache(company_id: int | None = None) -> None:
@@ -93,9 +94,10 @@ class DashboardMetricsService:
         """
         clean_cid = _clean_company_id(company_id)
         for key in _INVENTORY_CACHE_KEYS:
-            django_cache.delete(key)
             if clean_cid is not None:
                 django_cache.delete(f"{key}_company_{clean_cid}")
+            else:
+                django_cache.delete(key)
 
     @staticmethod
     def invalidate_purchases_cache(company_id: int | None = None) -> None:
@@ -106,9 +108,10 @@ class DashboardMetricsService:
         """
         clean_cid = _clean_company_id(company_id)
         for key in _PURCHASES_CACHE_KEYS:
-            django_cache.delete(key)
             if clean_cid is not None:
                 django_cache.delete(f"{key}_company_{clean_cid}")
+            else:
+                django_cache.delete(key)
 
     @staticmethod
     def invalidate_all_cache(company_id: int | None = None) -> None:
@@ -120,9 +123,10 @@ class DashboardMetricsService:
             _SALES_CACHE_KEYS + _INVENTORY_CACHE_KEYS + _PURCHASES_CACHE_KEYS
         )
         for key in all_keys:
-            django_cache.delete(key)
             if clean_cid is not None:
                 django_cache.delete(f"{key}_company_{clean_cid}")
+            else:
+                django_cache.delete(key)
 
     @staticmethod
     def get_metrics(

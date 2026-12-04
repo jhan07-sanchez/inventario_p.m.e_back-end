@@ -1,4 +1,5 @@
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.tenant_model import TenantModel
 
@@ -64,6 +65,8 @@ class InvoiceTemplate(TenantModel):
         verbose_name="Plantilla por defecto",
         help_text="Indica si es la plantilla principal para el tipo de documento especificado.",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "invoice_templates"

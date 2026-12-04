@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 from apps.products.models.product import Product
@@ -75,6 +76,8 @@ class SaleDetail(ActiveModel):
         ],
         verbose_name="Subtotal",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "sale_details"

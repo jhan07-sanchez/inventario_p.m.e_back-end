@@ -230,7 +230,7 @@ class SaleCreateSerializer(serializers.Serializer):
         allow_empty=False,
     )
 
-    def to_dto(self) -> SaleCreateDto:
+    def to_dto(self, company_id: int | None = None) -> SaleCreateDto:
         """
         Convierte los datos validados en un SaleCreateDto.
         """
@@ -255,6 +255,7 @@ class SaleCreateSerializer(serializers.Serializer):
 
         return SaleCreateDto(
             customer_id=validated_data.get("customer_id"),
+            company_id=company_id,
             details=tuple(details_dto),
             discount=validated_data.get("discount", Decimal("0.00")),
             tax=validated_data.get("tax", Decimal("0.00")),

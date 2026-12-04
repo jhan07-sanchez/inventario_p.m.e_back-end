@@ -12,6 +12,7 @@ from apps.core.exceptions.custom_exceptions import (
     ProductInactiveException,
 )
 from apps.core.services.base_service import BaseService
+from apps.core.tenant import ensure_belongs_to_company
 from apps.invoices.dto.invoice_dto import InvoiceCreateDTO, InvoiceUpdateDTO
 from apps.invoices.models import Invoice, InvoiceItem, InvoiceTemplate
 from apps.products.models import Product
@@ -29,7 +30,10 @@ class InvoiceService(BaseService[Invoice]):
 
     @staticmethod
     @transaction.atomic
-    def create_invoice(dto: InvoiceCreateDTO) -> Invoice:
+    def create_invoice(
+        dto: InvoiceCreateDTO,
+        company_id: int | None = None,
+    ) -> Invoice:
         purchase, sale = InvoiceService._resolve_origin(dto)
 
         # Validar plantilla
@@ -45,23 +49,46 @@ class InvoiceService(BaseService[Invoice]):
         if not dto.items:
             raise InvoiceHasNoItemsException()
 
-        # Determinar contexto de empresa (Tenant)
-        company_id = None
-        if sale and getattr(sale, "company_id", None):
-            company_id = sale.company_id
-        elif purchase and getattr(purchase, "company_id", None):
-            company_id = purchase.company_id
-        elif template and getattr(template, "company_id", None):
-            company_id = template.company_id
-        if not company_id:
+        # Determinar contexto de empresa (Tenant) sin permitir referencias cruzadas
+        explicit_company_id = (
+            company_id if company_id is not None else getattr(dto, "company_id", None)
+        )
+        if explicit_company_id is not None:
+            if sale is not None:
+                ensure_belongs_to_company(
+                    sale, explicit_company_id, label="La venta"
+                )
+            if purchase is not None:
+                ensure_belongs_to_company(
+                    purchase, explicit_company_id, label="La compra"
+                )
+
+        resolved_company_id = explicit_company_id
+        if not resolved_company_id:
+            if sale and getattr(sale, "company_id", None):
+                resolved_company_id = sale.company_id
+            elif purchase and getattr(purchase, "company_id", None):
+                resolved_company_id = purchase.company_id
+            elif template and getattr(template, "company_id", None):
+                resolved_company_id = template.company_id
+        if not resolved_company_id:
             from apps.core.context import get_current_company_id
 
-            company_id = get_current_company_id()
+            resolved_company_id = get_current_company_id()
+
+        if resolved_company_id is not None and getattr(template, "company_id", None) is not None:
+            ensure_belongs_to_company(
+                template, resolved_company_id, label="La plantilla de factura"
+            )
+
+        company_id = resolved_company_id
 
         # Chequear unicidad manual por race conditions dentro de la empresa
         inv_check = Invoice.objects.filter(invoice_number=dto.invoice_number)
         if company_id:
             inv_check = inv_check.filter(company_id=company_id)
+        else:
+            inv_check = inv_check.filter(company__isnull=True)
         if inv_check.exists():
             raise ValidationError("El número de factura ya existe.")
 
@@ -115,10 +142,10 @@ class InvoiceService(BaseService[Invoice]):
         total_sum = Decimal("0.00")
 
         product_ids = [item_dto.product_id for item_dto in dto.items]
-        products_by_id = {
-            product.pk: product
-            for product in Product.objects.filter(pk__in=product_ids)
-        }
+        prod_qs = Product.objects.filter(pk__in=product_ids)
+        if company_id is not None:
+            prod_qs = prod_qs.filter(company_id=company_id)
+        products_by_id = {product.pk: product for product in prod_qs}
 
         for item_dto in dto.items:
             product = products_by_id.get(item_dto.product_id)
@@ -227,6 +254,7 @@ class InvoiceService(BaseService[Invoice]):
     @staticmethod
     @transaction.atomic
     def update_invoice(invoice: Invoice, dto: InvoiceUpdateDTO) -> Invoice:
+        invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
         if invoice.status != Invoice.Status.DRAFT:
             raise InvalidInvoiceStateException(
                 "Solo se pueden actualizar facturas en estado Borrador (DRAFT)."
@@ -248,6 +276,7 @@ class InvoiceService(BaseService[Invoice]):
         """
         Transita de DRAFT a ISSUED.
         """
+        invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
         if invoice.status != Invoice.Status.DRAFT:
             raise InvalidInvoiceTransitionException(
                 "Solo las facturas en Borrador pueden ser emitidas."
@@ -266,6 +295,7 @@ class InvoiceService(BaseService[Invoice]):
         """
         Transita una factura emitida a CANCELLED.
         """
+        invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
         if invoice.status == Invoice.Status.CANCELLED:
             raise InvalidInvoiceTransitionException(
                 "La factura ya se encuentra anulada."
@@ -286,6 +316,7 @@ class InvoiceService(BaseService[Invoice]):
         """
         Borrado lógico de la factura.
         """
+        invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
         if not invoice.is_active:
             raise ValidationError("La factura ya se encuentra desactivada.")
 
@@ -297,7 +328,7 @@ class InvoiceService(BaseService[Invoice]):
         """
         Restaura una factura previamente desactivada.
         """
-
+        invoice = Invoice.all_objects.select_for_update().get(pk=invoice.pk)
         if invoice.is_active:
             return invoice
 

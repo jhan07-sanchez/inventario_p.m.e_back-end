@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -129,7 +130,7 @@ class PurchaseViewSet(BaseViewSet):
         Las consultas son delegadas al PurchaseSelector y aisladas por tenant.
         """
 
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
         qs = PurchaseSelector.get_purchases(company_id=company_id)
         return self.isolate_queryset(qs)
 
@@ -222,36 +223,45 @@ class PurchaseViewSet(BaseViewSet):
         Crea una nueva compra asociándola a la empresa activa.
         """
 
-        serializer = self.get_serializer(
-            data=request.data,
-        )
-
-        serializer.is_valid(
-            raise_exception=True,
-        )
-
-        try:
-            company_id = getattr(request, "company_id", None)
-            purchase = PurchaseService.create_purchase(
-                serializer.to_dto(company_id=company_id),
+        def _execute():
+            serializer = self.get_serializer(
+                data=request.data,
             )
 
-            response_serializer = PurchaseRetrieveSerializer(
-                purchase,
+            serializer.is_valid(
+                raise_exception=True,
             )
 
-            return self.success_response(
-                message="Compra creada correctamente.",
-                code="PURCHASE_CREATED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
-            )
+            try:
+                company_id = self.get_company_id(request)
+                if company_id is None and not getattr(request.user, "is_superuser", False):
+                    return self.error_response(
+                        message="Se requiere una empresa activa para crear compras.",
+                        code="COMPANY_REQUIRED",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+                purchase = PurchaseService.create_purchase(
+                    serializer.to_dto(company_id=company_id),
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible crear la compra.",
-            )
+                response_serializer = PurchaseRetrieveSerializer(
+                    purchase,
+                )
+
+                return self.success_response(
+                    message="Compra creada correctamente.",
+                    code="PURCHASE_CREATED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
+
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible crear la compra.",
+                )
+
+        return self.run_idempotent(request, "purchases.create", _execute)
 
     @purchase_update_schema
     def update(self, request, *args, **kwargs):
@@ -370,12 +380,10 @@ class PurchaseViewSet(BaseViewSet):
         Restaura una compra previamente desactivada garantizando aislamiento tenant.
         """
 
-        company_id = getattr(request, "company_id", None)
-        purchase = PurchaseSelector.get_purchase_by_id(
-            pk,
-            include_deleted=True,
-            company_id=company_id,
+        qs = self.isolate_queryset(
+            PurchaseSelector().get_queryset(include_deleted=True)
         )
+        purchase = get_object_or_404(qs, id_purchase=pk)
 
         try:
             PurchaseService.restore_purchase(purchase)
@@ -433,21 +441,28 @@ class PurchaseViewSet(BaseViewSet):
         """
         purchase = self.get_object()
 
-        try:
-            PurchaseService.receive_purchase(purchase)
-            serializer = PurchaseRetrieveSerializer(purchase)
+        def _execute():
+            try:
+                received = PurchaseService.receive_purchase(
+                    purchase, user=request.user
+                )
+                serializer = PurchaseRetrieveSerializer(received)
 
-            return self.success_response(
-                message="Compra recibida y stock actualizado con éxito.",
-                code="PURCHASE_RECEIVED",
-                data=serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible recibir la compra.",
-            )
+                return self.success_response(
+                    message="Compra recibida y stock actualizado con éxito.",
+                    code="PURCHASE_RECEIVED",
+                    data=serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible recibir la compra.",
+                )
+
+        return self.run_idempotent(
+            request, f"purchases.receive.{purchase.pk}", _execute
+        )
 
     @purchase_complete_schema
     @action(
@@ -461,21 +476,26 @@ class PurchaseViewSet(BaseViewSet):
         """
         purchase = self.get_object()
 
-        try:
-            PurchaseService.complete_purchase(purchase)
-            serializer = PurchaseRetrieveSerializer(purchase)
+        def _execute():
+            try:
+                completed = PurchaseService.complete_purchase(purchase)
+                serializer = PurchaseRetrieveSerializer(completed)
 
-            return self.success_response(
-                message="Compra completada con éxito.",
-                code="PURCHASE_COMPLETED",
-                data=serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible completar la compra.",
-            )
+                return self.success_response(
+                    message="Compra completada con éxito.",
+                    code="PURCHASE_COMPLETED",
+                    data=serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible completar la compra.",
+                )
+
+        return self.run_idempotent(
+            request, f"purchases.complete.{purchase.pk}", _execute
+        )
 
     @purchase_cancel_schema
     @action(
@@ -489,21 +509,26 @@ class PurchaseViewSet(BaseViewSet):
         """
         purchase = self.get_object()
 
-        try:
-            PurchaseService.cancel_purchase(purchase)
-            serializer = PurchaseRetrieveSerializer(purchase)
+        def _execute():
+            try:
+                cancelled = PurchaseService.cancel_purchase(purchase)
+                serializer = PurchaseRetrieveSerializer(cancelled)
 
-            return self.success_response(
-                message="Compra cancelada con éxito.",
-                code="PURCHASE_CANCELLED",
-                data=serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible cancelar la compra.",
-            )
+                return self.success_response(
+                    message="Compra cancelada con éxito.",
+                    code="PURCHASE_CANCELLED",
+                    data=serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible cancelar la compra.",
+                )
+
+        return self.run_idempotent(
+            request, f"purchases.cancel.{purchase.pk}", _execute
+        )
 
     @purchase_pay_schema
     @action(
@@ -516,26 +541,30 @@ class PurchaseViewSet(BaseViewSet):
         Registra el pago de una compra a proveedor, afectando la caja chica o banco.
         """
         purchase = self.get_object()
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
 
-        try:
-            result = PurchasePaymentService.pay_purchase(
-                purchase_id=purchase.pk,
-                dto=serializer.to_dto(),
-                user=request.user,
-            )
-            return self.success_response(
-                message="Pago a proveedor registrado correctamente.",
-                code="PURCHASE_PAYMENT_REGISTERED",
-                data=result,
-                status_code=status.HTTP_201_CREATED,
-            )
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="Error al procesar el pago de la compra.",
-            )
+        def _execute():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            try:
+                result = PurchasePaymentService.pay_purchase(
+                    purchase_id=purchase.pk,
+                    dto=serializer.to_dto(),
+                    user=request.user,
+                )
+                return self.success_response(
+                    message="Pago a proveedor registrado correctamente.",
+                    code="PURCHASE_PAYMENT_REGISTERED",
+                    data=result,
+                    status_code=status.HTTP_201_CREATED,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="Error al procesar el pago de la compra.",
+                )
+
+        return self.run_idempotent(request, f"purchases.pay.{purchase.pk}", _execute)
 
     @purchase_payments_schema
     @action(
@@ -548,7 +577,10 @@ class PurchaseViewSet(BaseViewSet):
         Obtiene el historial y estado consolidado de pagos de una compra.
         """
         purchase = self.get_object()
-        summary = PurchasePaymentService.get_purchase_payment_summary(purchase.pk)
+        summary = PurchasePaymentService.get_purchase_payment_summary(
+            purchase.pk,
+            company_id=getattr(purchase, "company_id", None),
+        )
         return self.success_response(
             message="Pagos de la compra obtenidos con éxito.",
             code="PURCHASE_PAYMENTS_FETCHED",

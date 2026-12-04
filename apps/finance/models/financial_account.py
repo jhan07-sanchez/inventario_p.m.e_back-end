@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 
@@ -90,6 +91,8 @@ class FinancialAccount(ActiveModel):
         verbose_name="Empresa",
     )
 
+    history = HistoricalRecords()
+
     class Meta:
         db_table = "financial_accounts"
         verbose_name = "Cuenta Financiera"
@@ -99,6 +102,10 @@ class FinancialAccount(ActiveModel):
             models.Index(fields=["account_type"]),
             models.Index(fields=["is_active"]),
             models.Index(fields=["company"]),
+            models.Index(
+                fields=["company", "is_active"],
+                name="fin_acc_comp_active_idx",
+            ),
         ]
         constraints = [
             models.UniqueConstraint(

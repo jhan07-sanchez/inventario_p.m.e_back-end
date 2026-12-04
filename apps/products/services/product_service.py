@@ -14,6 +14,7 @@ from apps.core.security.services.dashboard_metrics_service import (
     DashboardMetricsService,
 )
 from apps.core.services.base_service import BaseService
+from apps.core.tenant import ensure_belongs_to_company
 from apps.products.models import Product
 
 
@@ -72,17 +73,40 @@ class ProductService(BaseService[Product]):
 
         data = data.copy()
 
+        company_id = (
+            data.get("company_id")
+            if "company_id" in data
+            else (
+                getattr(data.get("company"), "pk", None)
+                if "company" in data
+                else getattr(instance, "company_id", None)
+            )
+        )
+
         code = data.get("code")
         barcode = data.get("barcode")
+        name = data.get("name")
         category = data.get("category")
 
         purchase_price = data.get("purchase_price")
         sale_price = data.get("sale_price")
 
         queryset = getattr(Product, "all_objects", Product.objects).all()
+        if company_id is not None:
+            queryset = queryset.filter(company_id=company_id)
+        else:
+            queryset = queryset.filter(company__isnull=True)
 
         if instance is not None:
             queryset = queryset.exclude(pk=instance.pk)
+
+        if name is not None:
+            name = name.strip()
+            if not name:
+                raise ValidationError("El nombre del producto no puede estar vacío.")
+            if queryset.filter(name__iexact=name).exists():
+                raise ProductAlreadyExistsException()
+            data["name"] = name
 
         if code is not None:
             code = code.strip().upper()
@@ -112,6 +136,8 @@ class ProductService(BaseService[Product]):
 
             if not category.is_active:
                 raise CategoryInactiveException()
+
+            ensure_belongs_to_company(category, company_id, label="La categoría")
 
         if purchase_price is not None:
             purchase_price = Decimal(str(purchase_price))

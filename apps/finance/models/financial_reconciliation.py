@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 from apps.finance.models.financial_account import FinancialAccount
@@ -84,6 +85,8 @@ class FinancialReconciliation(ActiveModel):
         default="",
         verbose_name="Observaciones / Justificación de Diferencias",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "financial_reconciliations"

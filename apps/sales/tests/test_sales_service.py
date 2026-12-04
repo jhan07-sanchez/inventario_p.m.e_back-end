@@ -134,3 +134,105 @@ class SaleServiceTests(TestCase):
 
         with self.assertRaises(Exception):
             SaleService.create_sale(dto=dto, user=self.user)
+
+    def test_quick_sale_without_stock_allowed_when_allow_negative_stock_enabled(self):
+        """
+        Regresión: Si ALLOW_NEGATIVE_STOCK=True para la empresa, quick_sale debe
+        permitir vender un producto con stock en 0 dejando current_stock negativo.
+        """
+        from django.core.exceptions import ValidationError
+        from apps.categories.models import Category
+        from apps.cash.models.cash_register import CashRegister
+        from apps.cash.models.cash_session import CashSession
+        from apps.company_info.models import CompanyInfo
+        from apps.configuration.models import CompanyParameter
+
+        company = CompanyInfo.objects.create(
+            business_name="POS Negative Stock Corp",
+            trade_name="NegStock",
+            tax_id="900888999-1",
+        )
+        category = Category.objects.create(
+            company=company,
+            name="NegStock Cat",
+            description="Cat test",
+        )
+        product = Product.objects.create(
+            company=company,
+            code="NEG-001",
+            name="Producto Sin Stock",
+            category=category,
+            purchase_price=Decimal("800.00"),
+            sale_price=Decimal("1200.00"),
+        )
+        inventory = Inventory.objects.create(
+            product=product,
+            current_stock=Decimal("0.00"),
+            minimum_stock=Decimal("2.00"),
+        )
+
+        register = CashRegister.objects.create(
+            company=company,
+            name="Caja POS Test",
+        )
+        CashSession.objects.create(
+            company=company,
+            cash_register=register,
+            user=self.user,
+            opening_balance=Decimal("0.00"),
+            status=CashSession.SessionStatus.OPEN,
+        )
+
+        # 1. Con ALLOW_NEGATIVE_STOCK = False (por defecto), debe rechazar la venta
+        dto = SaleCreateDto(
+            company_id=company.pk,
+            customer_id=None,
+            details=(
+                SaleDetailDto(
+                    product_id=product.pk,
+                    quantity=Decimal("2.00"),
+                    unit_price=Decimal("1200.00"),
+                ),
+            ),
+            payment_method="CASH",
+            amount_received=Decimal("3000.00"),
+            generate_invoice=False,
+        )
+        with self.assertRaises(ValidationError):
+            SaleService.quick_sale(dto=dto, user=self.user)
+
+        # 2. Al activar ALLOW_NEGATIVE_STOCK = True, la venta POS debe completarse
+        CompanyParameter.objects.create(
+            company=company,
+            key="ALLOW_NEGATIVE_STOCK",
+            value="true",
+            data_type=CompanyParameter.DataType.BOOLEAN,
+            category="INVENTORY",
+        )
+
+        sale = SaleService.quick_sale(dto=dto, user=self.user)
+        self.assertEqual(sale.status, Sale.SaleStatus.COMPLETED)
+
+        inventory.refresh_from_db()
+        self.assertEqual(inventory.current_stock, Decimal("-2.00"))
+
+        # 3. Al vender otra unidad con stock ya negativo (-2 -> -3), también debe permitirlo
+        dto_second = SaleCreateDto(
+            company_id=company.pk,
+            customer_id=None,
+            details=(
+                SaleDetailDto(
+                    product_id=product.pk,
+                    quantity=Decimal("1.00"),
+                    unit_price=Decimal("1200.00"),
+                ),
+            ),
+            payment_method="CASH",
+            amount_received=Decimal("1500.00"),
+            generate_invoice=False,
+        )
+        sale_second = SaleService.quick_sale(dto=dto_second, user=self.user)
+        self.assertEqual(sale_second.status, Sale.SaleStatus.COMPLETED)
+
+        inventory.refresh_from_db()
+        self.assertEqual(inventory.current_stock, Decimal("-3.00"))

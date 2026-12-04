@@ -1,4 +1,8 @@
+import logging
+
+from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 
 from apps.core.exceptions.custom_exceptions import (
     DocumentAlreadyExistsException,
@@ -8,6 +12,8 @@ from apps.core.exceptions.custom_exceptions import (
 )
 from apps.core.services.base_service import BaseService
 from apps.users.models import CompanyMembership, Role, User, UserRole
+
+logger = logging.getLogger(__name__)
 
 
 class UserService(BaseService[User]):
@@ -75,29 +81,51 @@ class UserService(BaseService[User]):
         user.save()
 
         if company_id:
+            allowed_roles_qs = Role.objects.filter(
+                Q(company_id=company_id) | Q(company__isnull=True),
+                is_active=True,
+            )
             if roles_ids:
-                role = Role.objects.filter(
-                    id_role__in=roles_ids, is_active=True
-                ).first()
-                if role:
-                    CompanyMembership.objects.create(
-                        user=user,
-                        company_id=company_id,
-                        role=role,
-                        status=CompanyMembership.MembershipStatus.ACTIVE,
-                        is_owner=False,
+                role = allowed_roles_qs.filter(id_role__in=roles_ids).first()
+                if not role:
+                    raise ValidationError(
+                        {
+                            "roles": (
+                                "El rol especificado no existe o no pertenece "
+                                "a la empresa activa."
+                            )
+                        }
                     )
             else:
-                CompanyMembership.objects.create(
-                    user=user,
-                    company_id=company_id,
-                    role=None,
-                    status=CompanyMembership.MembershipStatus.ACTIVE,
-                )
+                role = allowed_roles_qs.order_by("id_role").first()
+                if not role:
+                    raise ValidationError(
+                        {
+                            "roles": (
+                                "No existe un rol activo disponible para crear "
+                                "la membresía empresarial."
+                            )
+                        }
+                    )
+
+            CompanyMembership.objects.create(
+                user=user,
+                company_id=company_id,
+                role=role,
+                status=CompanyMembership.MembershipStatus.ACTIVE,
+                is_owner=False,
+            )
+            from apps.core.security.services.permission_service import PermissionService
+
+            PermissionService.invalidate_user_cache(user.pk, company_id=company_id)
         elif roles_ids:
             from apps.users.services.user_role_service import UserRoleService
 
-            roles = Role.objects.filter(id_role__in=roles_ids, is_active=True)
+            roles = Role.objects.filter(
+                id_role__in=roles_ids,
+                company__isnull=True,
+                is_active=True,
+            )
             for role in roles:
                 UserRoleService.create_user_role({"user": user, "role": role})
 
@@ -111,7 +139,12 @@ class UserService(BaseService[User]):
                     origin_id=str(user.pk),
                 )
             except Exception:
-                pass
+                logger.warning(
+                    "No se pudo enviar notificación de usuario creado '%s' en empresa %s.",
+                    user.username,
+                    company_id,
+                    exc_info=True,
+                )
 
         return user
 
@@ -139,28 +172,51 @@ class UserService(BaseService[User]):
 
         if roles_ids is not None:
             if company_id:
+                allowed_roles_qs = Role.objects.filter(
+                    Q(company_id=company_id) | Q(company__isnull=True),
+                    is_active=True,
+                )
                 membership = CompanyMembership.objects.filter(
                     user=instance, company_id=company_id
                 ).first()
 
                 if membership:
                     if roles_ids:
-                        role = Role.objects.filter(id_role__in=roles_ids).first()
-                        if role:
-                            membership.role = role
-                            membership.save()
+                        role = allowed_roles_qs.filter(id_role__in=roles_ids).first()
+                        if not role:
+                            raise ValidationError(
+                                {
+                                    "roles": (
+                                        "El rol especificado no existe o no pertenece "
+                                        "a la empresa activa."
+                                    )
+                                }
+                            )
+                        membership.role = role
+                        membership.status = CompanyMembership.MembershipStatus.ACTIVE
+                        membership.is_active = True
+                        membership.save()
                     else:
+                        membership.status = CompanyMembership.MembershipStatus.SUSPENDED
                         membership.is_active = False
                         membership.save()
                 elif roles_ids:
-                    role = Role.objects.filter(id_role__in=roles_ids).first()
-                    if role:
-                        CompanyMembership.objects.create(
-                            user=instance,
-                            company_id=company_id,
-                            role=role,
-                            status="ACTIVE",
+                    role = allowed_roles_qs.filter(id_role__in=roles_ids).first()
+                    if not role:
+                        raise ValidationError(
+                            {
+                                "roles": (
+                                    "El rol especificado no existe o no pertenece "
+                                    "a la empresa activa."
+                                )
+                            }
                         )
+                    CompanyMembership.objects.create(
+                        user=instance,
+                        company_id=company_id,
+                        role=role,
+                        status=CompanyMembership.MembershipStatus.ACTIVE,
+                    )
             else:
                 from apps.users.services.user_role_service import UserRoleService
 
@@ -168,7 +224,11 @@ class UserService(BaseService[User]):
                     ur.delete()
 
                 if roles_ids:
-                    roles = Role.objects.filter(id_role__in=roles_ids, is_active=True)
+                    roles = Role.objects.filter(
+                        id_role__in=roles_ids,
+                        company__isnull=True,
+                        is_active=True,
+                    )
                     for role in roles:
                         UserRoleService.create_user_role(
                             {"user": instance, "role": role}
@@ -176,7 +236,12 @@ class UserService(BaseService[User]):
 
             from apps.core.security.services.permission_service import PermissionService
 
-            PermissionService.invalidate_user_cache(instance.pk)
+            if company_id:
+                PermissionService.invalidate_user_cache(
+                    instance.pk, company_id=company_id
+                )
+            else:
+                PermissionService.invalidate_user_cache(instance.pk)
 
         return instance
 

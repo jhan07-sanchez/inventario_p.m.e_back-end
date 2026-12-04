@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -123,7 +124,7 @@ class SaleViewSet(BaseViewSet):
         sale_status = self.request.query_params.get("status")
         invoice_number = self.request.query_params.get("invoice_number")
         invoice_status = self.request.query_params.get("invoice_status")
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
 
         is_active_param = self.request.query_params.get("is_active")
         is_active = True
@@ -203,37 +204,47 @@ class SaleViewSet(BaseViewSet):
         Crea una nueva venta.
         """
 
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        def _execute():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
 
-        try:
-            sale = SaleService.create_sale(
-                serializer.to_dto(),
-                request.user,
-            )
+            try:
+                company_id = self.get_company_id(request)
+                if company_id is None and not getattr(request.user, "is_superuser", False):
+                    return self.error_response(
+                        message="Se requiere una empresa activa para crear ventas.",
+                        code="COMPANY_REQUIRED",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+                sale = SaleService.create_sale(
+                    serializer.to_dto(company_id=company_id),
+                    request.user,
+                )
 
-            response_serializer = SaleRetrieveSerializer(sale)
+                response_serializer = SaleRetrieveSerializer(sale)
 
-            return self.success_response(
-                message="Venta creada correctamente.",
-                code="SALE_CREATED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
-            )
+                return self.success_response(
+                    message="Venta creada correctamente.",
+                    code="SALE_CREATED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible crear la venta.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible crear la venta.",
+                )
+
+        return self.run_idempotent(request, "sales.create", _execute)
 
     @sale_update_schema
     def update(self, request, *args, **kwargs):
         """
-        Actualiza completamente una venta.
+        Actualiza completamente una venta garantizando aislamiento tenant.
         """
 
-        sale = SaleSelector.get_by_id(kwargs["pk"])
+        sale = self.get_object()
         serializer = self.get_serializer(sale, data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -257,10 +268,10 @@ class SaleViewSet(BaseViewSet):
     @sale_partial_update_schema
     def partial_update(self, request, *args, **kwargs):
         """
-        Actualiza parcialmente una venta.
+        Actualiza parcialmente una venta garantizando aislamiento tenant.
         """
 
-        sale = SaleSelector.get_by_id(kwargs["pk"])
+        sale = self.get_object()
         serializer = self.get_serializer(
             sale,
             data=request.data,
@@ -319,12 +330,10 @@ class SaleViewSet(BaseViewSet):
         Restaura una venta previamente desactivada.
         """
 
-        company_id = getattr(request, "company_id", None)
-        sale = SaleSelector.get_by_id(
-            pk,
-            include_deleted=True,
-            company_id=company_id,
+        qs = self.isolate_queryset(
+            SaleSelector().get_queryset(include_deleted=True)
         )
+        sale = get_object_or_404(qs, id_sale=pk)
 
         try:
             SaleService.restore_sale(sale)
@@ -355,22 +364,25 @@ class SaleViewSet(BaseViewSet):
 
         sale = self.get_object()
 
-        try:
-            sale = SaleService.complete_sale(sale, request.user)
-            serializer = SaleRetrieveSerializer(sale)
+        def _execute():
+            try:
+                completed = SaleService.complete_sale(sale, request.user)
+                serializer = SaleRetrieveSerializer(completed)
 
-            return self.success_response(
-                message="Venta completada y stock actualizado con éxito.",
-                code="SALE_COMPLETED",
-                data=serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
+                return self.success_response(
+                    message="Venta completada y stock actualizado con éxito.",
+                    code="SALE_COMPLETED",
+                    data=serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible completar la venta.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible completar la venta.",
+                )
+
+        return self.run_idempotent(request, f"sales.complete.{sale.pk}", _execute)
 
     @sale_cancel_schema
     @action(
@@ -385,22 +397,25 @@ class SaleViewSet(BaseViewSet):
 
         sale = self.get_object()
 
-        try:
-            sale = SaleService.cancel_sale(sale, request.user)
-            serializer = SaleRetrieveSerializer(sale)
+        def _execute():
+            try:
+                cancelled = SaleService.cancel_sale(sale, request.user)
+                serializer = SaleRetrieveSerializer(cancelled)
 
-            return self.success_response(
-                message="Venta cancelada con éxito.",
-                code="SALE_CANCELLED",
-                data=serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
+                return self.success_response(
+                    message="Venta cancelada con éxito.",
+                    code="SALE_CANCELLED",
+                    data=serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible cancelar la venta.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible cancelar la venta.",
+                )
+
+        return self.run_idempotent(request, f"sales.cancel.{sale.pk}", _execute)
 
     @quick_sale_schema
     @action(
@@ -417,26 +432,36 @@ class SaleViewSet(BaseViewSet):
         completado de venta y generación de ticket POS (y factura opcional).
         """
 
-        serializer = SaleCreateSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        def _execute():
+            company_id = self.get_company_id(request)
+            if company_id is None and not getattr(request.user, "is_superuser", False):
+                return self.error_response(
+                    message="Se requiere una empresa activa para procesar ventas POS.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+            serializer = SaleCreateSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
 
-        try:
-            sale = SaleService.quick_sale(
-                serializer.to_dto(),
-                request.user,
-            )
+            try:
+                sale = SaleService.quick_sale(
+                    serializer.to_dto(company_id=company_id),
+                    request.user,
+                )
 
-            response_serializer = SaleRetrieveSerializer(sale)
+                response_serializer = SaleRetrieveSerializer(sale)
 
-            return self.success_response(
-                message="Venta POS completada exitosamente.",
-                code="QUICK_SALE_COMPLETED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
-            )
+                return self.success_response(
+                    message="Venta POS completada exitosamente.",
+                    code="QUICK_SALE_COMPLETED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible completar la venta POS.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible completar la venta POS.",
+                )
+
+        return self.run_idempotent(request, "sales.quick_sale", _execute)

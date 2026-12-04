@@ -199,7 +199,7 @@ class InvoiceCreateSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_null=True, allow_blank=True)
     items = InvoiceItemCreateSerializer(many=True, required=True, allow_empty=False)
 
-    def to_dto(self) -> InvoiceCreateDTO:
+    def to_dto(self, company_id: int | None = None) -> InvoiceCreateDTO:
         validated_data = self.validated_data
         items_data = validated_data.get("items", [])
 
@@ -226,6 +226,7 @@ class InvoiceCreateSerializer(serializers.Serializer):
             tax=validated_data.get("tax", Decimal("0.00")),
             notes=validated_data.get("notes"),
             items=items_dto,
+            company_id=company_id,
         )
 
 

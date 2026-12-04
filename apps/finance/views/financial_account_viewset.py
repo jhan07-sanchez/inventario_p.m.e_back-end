@@ -84,29 +84,6 @@ class FinancialAccountViewSet(BaseViewSet):
         )
         return self.isolate_queryset(qs)
 
-    def isolate_queryset(self, qs):
-        """
-        Aplica aislamiento multi-tenant a las consultas de Cuentas Financieras.
-        Si la peticion opera en el contexto de la empresa 1 (organizacion primaria),
-        FinancialAccountSelector ya aplico el filtro seguro que incluye cuentas
-        historicas no asignadas (company_id IS NULL). Para otras empresas o
-        contextos multi-empresa no especificados, delega a BaseViewSet.
-        """
-        if qs is None:
-            return qs
-        request = getattr(self, "request", None)
-        if not request:
-            return qs
-
-        company_id = getattr(request, "company_id", None)
-        if not company_id and hasattr(self, "get_company_id"):
-            company_id = self.get_company_id(request)
-
-        if company_id == 1:
-            return qs
-
-        return super().isolate_queryset(qs)
-
     def get_serializer_class(self):
         if self.action == "list":
             return FinancialAccountListSerializer
@@ -147,15 +124,24 @@ class FinancialAccountViewSet(BaseViewSet):
 
     @finance_account_create_schema
     def create(self, request, *args, **kwargs):
+        company_id = self.get_company_id(request)
+        is_superuser = bool(getattr(request.user, "is_superuser", False))
+        if company_id is None and not is_superuser:
+            return self.error_response(
+                message="Se requiere una empresa activa para crear cuentas financieras.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         dto = serializer.to_dto()
-        company_id = self.get_company_id(request) or dto.company_id
-        if company_id != dto.company_id:
+        resolved_cid = company_id if company_id is not None else dto.company_id
+        if resolved_cid != dto.company_id:
             from dataclasses import replace
 
-            dto = replace(dto, company_id=company_id)
+            dto = replace(dto, company_id=resolved_cid)
 
         account = FinancialAccountService.create_account(dto)
         output = FinancialAccountDetailSerializer(account).data
@@ -172,9 +158,14 @@ class FinancialAccountViewSet(BaseViewSet):
         instance = self.get_object()
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        company_id = self.get_company_id(request)
 
         account = FinancialAccountService.update_account(
-            instance.pk, serializer.to_dto()
+            instance.pk,
+            serializer.to_dto(),
+            company_id=company_id,
+            allow_all=bool(getattr(request.user, "is_superuser", False))
+            and company_id is None,
         )
         output = FinancialAccountDetailSerializer(account).data
 
@@ -188,7 +179,13 @@ class FinancialAccountViewSet(BaseViewSet):
     @finance_account_delete_schema
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
-        FinancialAccountService.deactivate_account(instance.pk)
+        company_id = self.get_company_id(request)
+        FinancialAccountService.deactivate_account(
+            instance.pk,
+            company_id=company_id,
+            allow_all=bool(getattr(request.user, "is_superuser", False))
+            and company_id is None,
+        )
 
         return self.success_response(
             message="Cuenta financiera desactivada exitosamente.",
@@ -200,8 +197,14 @@ class FinancialAccountViewSet(BaseViewSet):
     @finance_account_restore_schema
     @action(detail=True, methods=["post"], url_path="restore")
     def restore(self, request, pk=None):
+        company_id = self.get_company_id(request)
+        is_superuser = bool(getattr(request.user, "is_superuser", False))
         try:
-            account = FinancialAccountService.restore_account(pk)
+            account = FinancialAccountService.restore_account(
+                pk,
+                company_id=company_id,
+                allow_all=is_superuser and company_id is None,
+            )
             output = FinancialAccountDetailSerializer(account).data
             return self.success_response(
                 message="Cuenta financiera restaurada exitosamente.",

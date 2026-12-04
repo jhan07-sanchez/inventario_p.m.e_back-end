@@ -25,6 +25,7 @@ from apps.configuration.serializers import (
 from apps.configuration.services import GlobalParameterService
 from apps.core.security import HasPermission
 from apps.core.views.base_viewset import BaseViewSet
+from apps.saas_admin.permissions import IsSaaSSuperuser
 from apps.users.permissions import IsAuthenticatedAndActive
 
 
@@ -52,14 +53,11 @@ class GlobalParameterViewSet(BaseViewSet):
                 IsAuthenticatedAndActive,
                 HasPermission("settings.view"),
             ),
-            "create": (IsAuthenticatedAndActive, HasPermission("settings.update")),
-            "update": (IsAuthenticatedAndActive, HasPermission("settings.update")),
-            "partial_update": (
-                IsAuthenticatedAndActive,
-                HasPermission("settings.update"),
-            ),
-            "destroy": (IsAuthenticatedAndActive, HasPermission("settings.update")),
-            "restore": (IsAuthenticatedAndActive, HasPermission("settings.update")),
+            "create": (IsAuthenticatedAndActive, IsSaaSSuperuser),
+            "update": (IsAuthenticatedAndActive, IsSaaSSuperuser),
+            "partial_update": (IsAuthenticatedAndActive, IsSaaSSuperuser),
+            "destroy": (IsAuthenticatedAndActive, IsSaaSSuperuser),
+            "restore": (IsAuthenticatedAndActive, IsSaaSSuperuser),
         }
 
         classes = permission_map.get(
@@ -293,9 +291,14 @@ class GlobalParameterViewSet(BaseViewSet):
             InvoiceTemplateSelector,
         )
 
-        # 1. Información corporativa
+        # 1. Información corporativa (estrictamente aislada al tenant activo)
         cid = self.get_company_id(request)
-        company = CompanyInfoSelector.get_current(company_id=cid)
+        is_superuser = bool(getattr(request.user, "is_superuser", False))
+        company = (
+            CompanyInfoSelector.get_current(company_id=cid)
+            if (cid is not None or is_superuser)
+            else None
+        )
         company_data = (
             CompanyInfoSerializer(company, context={"request": request}).data
             if company
@@ -306,8 +309,10 @@ class GlobalParameterViewSet(BaseViewSet):
         default_templates = {}
         for doc_type_choice in InvoiceTemplate.DocumentType.choices:
             doc_type = doc_type_choice[0]
-            tmpl = InvoiceTemplateSelector.get_default_template(
-                doc_type, company_id=cid
+            tmpl = (
+                InvoiceTemplateSelector.get_default_template(doc_type, company_id=cid)
+                if (cid is not None or is_superuser)
+                else None
             )
             default_templates[doc_type] = {
                 "id": tmpl.id if tmpl else None,

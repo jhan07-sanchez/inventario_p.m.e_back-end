@@ -3,6 +3,13 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.viewsets import GenericViewSet, ModelViewSet, ReadOnlyModelViewSet
 
+from apps.core.tenant import (
+    apply_tenant_filter,
+    get_user_active_company_ids,
+    has_direct_company_field,
+    is_tenant_model,
+    resolve_authorized_company_id,
+)
 from apps.core.utils.api_response import ApiResponse
 
 
@@ -13,72 +20,11 @@ class BaseResponseMixin:
 
     def get_company_id(self, request=None) -> int | None:
         """
-        Resuelve de forma robusta y segura el ID de la empresa activa del contexto de la petición.
-        Busca en request.company_id, headers HTTP (X-Company-ID), contextvars, y membresías activas.
+        Resuelve y autoriza de forma segura el ID de la empresa activa de la petición.
+        Nunca acepta un ?company_id= no autorizado ni permite suplantación multi-tenant.
         """
         req = request or getattr(self, "request", None)
-        if not req:
-            from apps.core.context import get_current_company_id
-
-            return get_current_company_id()
-
-        company_id = getattr(req, "company_id", None)
-        if company_id:
-            return company_id
-
-        # 1. Verificar headers HTTP (case-insensitive)
-        headers = getattr(req, "headers", {})
-        query_company_id = (
-            req.query_params.get("company_id")
-            if hasattr(req, "query_params")
-            else (req.GET.get("company_id") if hasattr(req, "GET") else None)
-        )
-        header_val = (
-            headers.get("X-Company-ID")
-            or headers.get("x-company-id")
-            or req.META.get("HTTP_X_COMPANY_ID")
-            or query_company_id
-        )
-        if header_val:
-            try:
-                cid = int(str(header_val).strip())
-                req.company_id = cid
-                from apps.core.context import set_current_company_id
-
-                set_current_company_id(cid)
-                return cid
-            except (ValueError, TypeError):
-                pass
-
-        # 2. Contextvars thread-safe
-        from apps.core.context import get_current_company_id, set_current_company_id
-
-        ctx_id = get_current_company_id()
-        if ctx_id:
-            req.company_id = ctx_id
-            return ctx_id
-
-        # 3. Si el usuario pertenece a una única empresa activa, confinar a esa empresa
-        user = getattr(req, "user", None)
-        if (
-            user
-            and getattr(user, "is_authenticated", False)
-            and hasattr(user, "memberships")
-        ):
-            from apps.users.models import CompanyMembership
-
-            active_m = user.memberships.filter(
-                is_active=True,
-                status=CompanyMembership.MembershipStatus.ACTIVE,
-                company__is_active=True,
-            )
-            if active_m.count() == 1:
-                cid = active_m.first().company_id
-                req.company_id = cid
-                set_current_company_id(cid)
-                return cid
-
-        return None
+        return resolve_authorized_company_id(req)
 
     @staticmethod
     def success_response(
@@ -119,7 +65,6 @@ class BaseResponseMixin:
     @staticmethod
     def handler_validation_error(
         exception: ValidationError,
-        *,
         message="Error de validacion.",
     ):
         """
@@ -139,6 +84,20 @@ class BaseResponseMixin:
 
     handle_validation_error = handler_validation_error
 
+    def run_idempotent(self, request, scope: str, handler):
+        """
+        Ejecuta un handler protegido contra duplicación mediante Idempotency-Key
+        cuando el cliente envía dicho encabezado, aislado estrictamente al tenant.
+        """
+        from apps.core.services.idempotency_service import IdempotencyService
+
+        return IdempotencyService.execute(
+            request=request,
+            scope=scope,
+            company_id=self.get_company_id(request),
+            handler=handler,
+        )
+
 
 class TenantIsolationMixin:
     """
@@ -147,115 +106,13 @@ class TenantIsolationMixin:
     """
 
     def _apply_tenant_filter(self, qs, company_id=None, company_ids=None):
-        if qs is None:
-            return qs
-        model = getattr(qs, "model", None)
-        if not model:
-            return qs
-
-        fields = [f.name for f in model._meta.fields]
-
-        def kw(field):
-            return (
-                {f"{field}__in": company_ids}
-                if company_ids is not None
-                else {f"{field}": company_id}
-            )
-
-        # 1. Modelos con relación directa 'company' o 'company_id' (TenantModel)
-        if "company" in fields or "company_id" in fields or hasattr(model, "company"):
-            return qs.filter(**kw("company_id"))
-
-        # 2. Modelo User (aislado por membresías activas de la empresa)
-        if model._meta.app_label == "users" and model.__name__ == "User":
-            filter_kwargs = (
-                {
-                    "memberships__company_id__in": company_ids,
-                    "memberships__is_active": True,
-                }
-                if company_ids is not None
-                else {
-                    "memberships__company_id": company_id,
-                    "memberships__is_active": True,
-                }
-            )
-            return qs.filter(**filter_kwargs).distinct()
-
-        # 3. Modelo UserRole (aislado por membresía de la empresa)
-        if model._meta.app_label == "users" and model.__name__ == "UserRole":
-            filter_kwargs = (
-                {
-                    "user__memberships__company_id__in": company_ids,
-                    "user__memberships__is_active": True,
-                }
-                if company_ids is not None
-                else {
-                    "user__memberships__company_id": company_id,
-                    "user__memberships__is_active": True,
-                }
-            )
-            return qs.filter(**filter_kwargs).distinct()
-
-        # 4. Modelo Inventory (aislado a través de product__company_id)
-        if model._meta.app_label == "inventory" and model.__name__ == "Inventory":
-            return qs.filter(**kw("product__company_id"))
-
-        # 5. Modelo InventoryMovement (aislado a través de inventory__product__company_id)
-        if (
-            model._meta.app_label == "inventory"
-            and model.__name__ == "InventoryMovement"
-        ):
-            return qs.filter(**kw("inventory__product__company_id"))
-
-        # 6. Modelo SaleDetail (aislado a través de sale__company_id)
-        if model._meta.app_label == "sales" and model.__name__ == "SaleDetail":
-            return qs.filter(**kw("sale__company_id"))
-
-        # 7. Modelo PurchaseDetail (aislado a través de purchase__company_id)
-        if model._meta.app_label == "purchases" and model.__name__ == "PurchaseDetail":
-            return qs.filter(**kw("purchase__company_id"))
-
-        # 8. Modelo InvoiceItem (aislado a través de invoice__company_id)
-        if model._meta.app_label == "invoices" and model.__name__ == "InvoiceItem":
-            return qs.filter(**kw("invoice__company_id"))
-
-        # 9. Modelo CashMovement (aislado a través de cash_session__company_id)
-        if model._meta.app_label == "cash" and model.__name__ == "CashMovement":
-            return qs.filter(**kw("cash_session__company_id"))
-
-        # 10. Modelo Payment (aislado a través de sale__company_id o cash_movements__cash_session__company_id)
-        if model._meta.app_label == "cash" and model.__name__ == "Payment":
-            from django.db.models import Q
-
-            if company_ids is not None:
-                return qs.filter(
-                    Q(sale__company_id__in=company_ids)
-                    | Q(cash_movements__cash_session__company_id__in=company_ids)
-                ).distinct()
-            return qs.filter(
-                Q(sale__company_id=company_id)
-                | Q(cash_movements__cash_session__company_id=company_id)
-            ).distinct()
-
-        # 11. Modelos Financieros indirectos
-        if model._meta.app_label == "finance":
-            if model.__name__ in ("FinancialMovement", "FinancialReconciliation"):
-                return qs.filter(**kw("account__company_id"))
-            if model.__name__ == "FinancialTransfer":
-                return qs.filter(**kw("source_account__company_id"))
-
-        # 12. Subscriptions Payment
-        if (
-            model._meta.app_label == "subscriptions"
-            and model.__name__ == "SubscriptionPayment"
-        ):
-            return qs.filter(**kw("subscription__company_id"))
-
-        return qs
+        return apply_tenant_filter(
+            qs, company_id=company_id, company_ids=company_ids
+        )
 
     def isolate_queryset(self, qs):
         """
-        Aplica aislamiento multi-tenant a un queryset según el modelo y el contexto de la petición.
+        Aplica aislamiento multi-tenant estricto (Fail-Closed) a un queryset.
         """
         if qs is None:
             return qs
@@ -265,63 +122,44 @@ class TenantIsolationMixin:
             return qs
 
         user = getattr(request, "user", None)
-        company_id = getattr(request, "company_id", None)
-        if not company_id and hasattr(self, "get_company_id"):
-            company_id = self.get_company_id(request)
+        if not user or not getattr(user, "is_authenticated", False):
+            model = getattr(qs, "model", None)
+            return qs.none() if is_tenant_model(model) else qs
 
-        if not company_id and hasattr(request, "company") and request.company:
-            company_id = getattr(request.company, "id_company", None) or getattr(
-                request.company, "pk", None
-            )
+        company_id = self.get_company_id(request) if hasattr(self, "get_company_id") else None
+        is_superuser = bool(getattr(user, "is_superuser", False))
 
-        is_superuser = user and getattr(user, "is_superuser", False)
-
-        # Si el usuario es superusuario y no envía header X-Company-ID, puede consultar global
+        # Superusuario sin X-Company-ID opera de forma global; con X-Company-ID queda aislado a esa empresa
         if is_superuser and not company_id:
             return qs
 
-        # Si tenemos company_id identificado, filtramos estrictamente por esa empresa
+        # Si tenemos company_id autorizado, filtramos estrictamente por esa empresa
         if company_id is not None:
             return self._apply_tenant_filter(qs, company_id=company_id)
 
-        # Si no hay company_id explícito, pero el usuario pertenece a empresas activas, confinamos a sus empresas
-        if (
-            user
-            and getattr(user, "is_authenticated", False)
-            and hasattr(user, "memberships")
-        ):
-            user_company_ids = list(
-                user.memberships.filter(is_active=True).values_list(
-                    "company_id", flat=True
-                )
-            )
-            if len(user_company_ids) == 1:
-                return self._apply_tenant_filter(qs, company_id=user_company_ids[0])
-            elif len(user_company_ids) > 1 and self._is_tenant_model(
-                getattr(qs, "model", None)
-            ):
-                raise PermissionDenied(
-                    "Se requiere especificar la empresa activa mediante el encabezado X-Company-ID al pertenecer a múltiples organizaciones."
-                )
-            elif user_company_ids:
-                return self._apply_tenant_filter(qs, company_ids=user_company_ids)
+        model = getattr(qs, "model", None)
+        user_company_ids = get_user_active_company_ids(user)
 
-        # Sin contexto de empresa (ej. pruebas sin multi-tenant, o modelos globales)
+        if len(user_company_ids) == 1:
+            return self._apply_tenant_filter(qs, company_id=user_company_ids[0])
+        elif len(user_company_ids) > 1 and self._is_tenant_model(model):
+            raise PermissionDenied(
+                "Se requiere especificar la empresa activa mediante el encabezado X-Company-ID al pertenecer a múltiples organizaciones."
+            )
+        elif user_company_ids:
+            return self._apply_tenant_filter(qs, company_ids=user_company_ids)
+
+        # FAIL-CLOSED: Usuario autenticado sin empresas activas no puede listar modelos tenant ajenos
+        if self._is_tenant_model(model):
+            if model._meta.app_label == "users" and model.__name__ == "User":
+                return qs.filter(pk=user.pk)
+            return qs.none()
+
         return qs
 
     @staticmethod
     def _is_tenant_model(model) -> bool:
-        if not model:
-            return False
-        try:
-            from apps.core.models.tenant_model import TenantModel
-
-            if issubclass(model, TenantModel):
-                return True
-        except Exception:
-            pass
-        fields = [f.name for f in getattr(model._meta, "fields", [])]
-        return "company" in fields or "company_id" in fields
+        return is_tenant_model(model)
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -367,15 +205,7 @@ class BaseViewSet(TenantIsolationMixin, BaseResponseMixin, ModelViewSet):
 
         def wrapped_validate(attrs):
             validated_attrs = original_validate(attrs)
-            company_id = getattr(self.request, "company_id", None)
-            if (
-                not company_id
-                and hasattr(self.request, "company")
-                and self.request.company
-            ):
-                company_id = getattr(
-                    self.request.company, "id_company", None
-                ) or getattr(self.request.company, "pk", None)
+            company_id = self.get_company_id(self.request)
 
             model = (
                 getattr(serializer.Meta, "model", None)
@@ -390,8 +220,7 @@ class BaseViewSet(TenantIsolationMixin, BaseResponseMixin, ModelViewSet):
                 user_has_memberships = (
                     user
                     and getattr(user, "is_authenticated", False)
-                    and hasattr(user, "memberships")
-                    and user.memberships.filter(is_active=True).exists()
+                    and len(get_user_active_company_ids(user)) > 0
                 )
                 # Si es una mutación (create/update) y el usuario pertenece a empresas pero no especificó una activa
                 if (
@@ -403,7 +232,7 @@ class BaseViewSet(TenantIsolationMixin, BaseResponseMixin, ModelViewSet):
                     raise PermissionDenied(
                         "Se requiere un contexto de empresa activa (encabezado X-Company-ID) para registrar información."
                     )
-                if company_id:
+                if company_id and has_direct_company_field(model):
                     validated_attrs["company_id"] = company_id
             return validated_attrs
 
@@ -424,25 +253,13 @@ class BaseViewSet(TenantIsolationMixin, BaseResponseMixin, ModelViewSet):
             model = getattr(self.queryset, "model", None)
 
         if self._is_tenant_model(model):
-            company_id = getattr(self.request, "company_id", None)
-            if not company_id and hasattr(self, "get_company_id"):
-                company_id = self.get_company_id(self.request)
-
-            if (
-                not company_id
-                and hasattr(self.request, "company")
-                and self.request.company
-            ):
-                company_id = getattr(
-                    self.request.company, "id_company", None
-                ) or getattr(self.request.company, "pk", None)
+            company_id = self.get_company_id(self.request)
 
             user = getattr(self.request, "user", None)
             user_has_memberships = (
                 user
                 and getattr(user, "is_authenticated", False)
-                and hasattr(user, "memberships")
-                and user.memberships.filter(is_active=True).exists()
+                and len(get_user_active_company_ids(user)) > 0
             )
             if (
                 company_id is None
@@ -453,7 +270,7 @@ class BaseViewSet(TenantIsolationMixin, BaseResponseMixin, ModelViewSet):
                     "Se requiere un contexto de empresa activa (encabezado X-Company-ID) para crear este recurso."
                 )
 
-            if company_id is not None:
+            if company_id is not None and has_direct_company_field(model):
                 serializer.save(company_id=company_id)
                 return
 
@@ -472,20 +289,17 @@ class BaseViewSet(TenantIsolationMixin, BaseResponseMixin, ModelViewSet):
         if not model and hasattr(self, "queryset") and self.queryset is not None:
             model = getattr(self.queryset, "model", None)
 
-        if self._is_tenant_model(model):
+        if self._is_tenant_model(model) and has_direct_company_field(model):
             instance = serializer.instance
             existing_company_id = getattr(instance, "company_id", None)
-            request_company_id = getattr(self.request, "company_id", None)
-            if not request_company_id and hasattr(self, "get_company_id"):
-                request_company_id = self.get_company_id(self.request)
+            request_company_id = self.get_company_id(self.request)
             company_id = existing_company_id or request_company_id
 
             user = getattr(self.request, "user", None)
             user_has_memberships = (
                 user
                 and getattr(user, "is_authenticated", False)
-                and hasattr(user, "memberships")
-                and user.memberships.filter(is_active=True).exists()
+                and len(get_user_active_company_ids(user)) > 0
             )
             if (
                 company_id is None

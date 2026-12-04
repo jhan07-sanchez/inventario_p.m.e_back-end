@@ -123,15 +123,19 @@ class FinancialMovementService(BaseService[FinancialMovement]):
         movement_id: int,
         reason: str,
         user,
+        company_id: int | None = None,
     ) -> FinancialMovement:
         """
         Reversa un movimiento financiero previamente completado de forma auditable.
         No elimina el registro original; crea un contra-movimiento inverso vinculado.
         """
         try:
-            original = FinancialMovement.objects.select_for_update().get(
+            qs = FinancialMovement.objects.select_for_update().filter(
                 pk=movement_id, is_active=True
             )
+            if company_id is not None:
+                qs = qs.filter(account__company_id=company_id)
+            original = qs.get()
         except FinancialMovement.DoesNotExist:
             raise FinancialMovementNotFoundException(
                 "El movimiento financiero a reversar no existe o está inactivo."

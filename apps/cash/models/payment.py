@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.enums import PaymentMethod, PaymentStatus
 from apps.core.models.active_model import ActiveModel
@@ -77,6 +78,8 @@ class Payment(ActiveModel):
         default="",
         verbose_name="Notas",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "payments"

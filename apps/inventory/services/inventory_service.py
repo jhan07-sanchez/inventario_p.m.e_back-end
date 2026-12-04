@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -7,8 +8,11 @@ from apps.core.security.services.dashboard_metrics_service import (
     DashboardMetricsService,
 )
 from apps.core.services.base_service import BaseService
+from apps.core.tenant import ensure_belongs_to_company
 from apps.inventory.models import Inventory
 from apps.inventory.models.inventory_movement import InventoryMovement
+
+logger = logging.getLogger(__name__)
 
 
 class InventoryService(BaseService[Inventory]):
@@ -24,7 +28,10 @@ class InventoryService(BaseService[Inventory]):
 
     @staticmethod
     @transaction.atomic
-    def create_inventory(data: dict) -> Inventory:
+    def create_inventory(
+        data: dict,
+        company_id: int | None = None,
+    ) -> Inventory:
         """
         Crea el registro de inventario de un producto.
         """
@@ -33,6 +40,9 @@ class InventoryService(BaseService[Inventory]):
 
         if product is None:
             raise ValidationError("El producto es obligatorio.")
+
+        if company_id is not None:
+            ensure_belongs_to_company(product, company_id, label="El producto")
 
         if Inventory.objects.filter(product=product).exists():
             raise ValidationError("El producto ya tiene un registro de inventario.")
@@ -44,6 +54,7 @@ class InventoryService(BaseService[Inventory]):
         return instance
 
     @staticmethod
+    @transaction.atomic
     def update_inventory(
         inventory: Inventory,
         data: dict,
@@ -66,6 +77,7 @@ class InventoryService(BaseService[Inventory]):
         return instance
 
     @staticmethod
+    @transaction.atomic
     def update_thresholds(
         inventory: Inventory,
         data: dict,
@@ -170,6 +182,11 @@ class InventoryService(BaseService[Inventory]):
     ) -> InventoryMovement:
         """
         Disminuye el stock y registra un movimiento de salida.
+
+        Consulta la configuración empresarial ``ALLOW_NEGATIVE_STOCK``
+        para determinar si se permite que el stock resultante sea negativo.
+        Si la empresa no ha personalizado este parámetro, se utiliza el
+        valor global o el predeterminado del catálogo (``False``).
         """
 
         quantity = data.get("quantity")
@@ -187,7 +204,26 @@ class InventoryService(BaseService[Inventory]):
 
         previous_stock = inventory_locked.current_stock
 
-        if quantity > previous_stock:
+        # Resolver la política de stock negativo desde la configuración de la empresa
+        company_id = getattr(
+            getattr(inventory_locked, "product", None), "company_id", None
+        )
+        if not company_id:
+            from apps.core.context import get_current_company_id
+
+            company_id = get_current_company_id()
+
+        from apps.configuration.services.company_parameter_service import (
+            CompanyParameterService,
+        )
+
+        allow_negative = CompanyParameterService.get_typed_value(
+            "ALLOW_NEGATIVE_STOCK",
+            company_id=company_id,
+            default=False,
+        )
+
+        if not allow_negative and quantity > previous_stock:
             raise ValidationError("No hay suficiente stock disponible.")
 
         new_stock = previous_stock - quantity
@@ -234,20 +270,43 @@ class InventoryService(BaseService[Inventory]):
     ) -> InventoryMovement:
         """
         Ajusta manualmente el stock y registra un movimiento.
+
+        Consulta la configuración empresarial ``ALLOW_NEGATIVE_STOCK``
+        para determinar si se permite establecer un stock negativo
+        mediante ajuste manual.
         """
 
         new_stock = data.get("new_stock")
         reference = data.get("reference", None)
         notes = data.get("notes", None)
 
-        if new_stock < Decimal("0.00"):
-            raise ValidationError("El nuevo stock no puede ser negativo.")
-
         inventory_locked = (
             Inventory.objects.select_for_update()
             .select_related("product")
             .get(pk=inventory.pk)
         )
+
+        # Resolver la política de stock negativo desde la configuración de la empresa
+        company_id = getattr(
+            getattr(inventory_locked, "product", None), "company_id", None
+        )
+        if not company_id:
+            from apps.core.context import get_current_company_id
+
+            company_id = get_current_company_id()
+
+        from apps.configuration.services.company_parameter_service import (
+            CompanyParameterService,
+        )
+
+        allow_negative = CompanyParameterService.get_typed_value(
+            "ALLOW_NEGATIVE_STOCK",
+            company_id=company_id,
+            default=False,
+        )
+
+        if not allow_negative and new_stock < Decimal("0.00"):
+            raise ValidationError("El nuevo stock no puede ser negativo.")
 
         previous_stock = inventory_locked.current_stock
 
@@ -290,6 +349,7 @@ class InventoryService(BaseService[Inventory]):
         return movement
 
     @staticmethod
+    @transaction.atomic
     def deactivate_inventory(
         inventory: Inventory,
     ) -> None:
@@ -306,6 +366,7 @@ class InventoryService(BaseService[Inventory]):
         )
 
     @staticmethod
+    @transaction.atomic
     def restore_inventory(
         inventory: Inventory,
     ) -> Inventory:
@@ -326,22 +387,45 @@ class InventoryService(BaseService[Inventory]):
     def _check_and_notify_stock(inventory_locked: Inventory) -> None:
         """
         Evalúa umbrales de stock mínimo y emite alertas al módulo de notificaciones.
+
+        Consulta la configuración empresarial ``LOW_STOCK_ALERT_ENABLED``
+        para determinar si las alertas de stock bajo están habilitadas.
         Ejecución segura desacoplada.
         """
         try:
-            from apps.notifications.services import NotificationService
-
             prod = getattr(inventory_locked, "product", None)
             comp_id = getattr(prod, "company_id", None)
             if not comp_id:
                 return
 
-            prod_name = getattr(
+            # Verificar si las alertas de stock bajo están habilitadas para esta empresa
+            from apps.configuration.services.company_parameter_service import (
+                CompanyParameterService,
+            )
+
+            alerts_enabled = CompanyParameterService.get_typed_value(
+                "LOW_STOCK_ALERT_ENABLED",
+                company_id=comp_id,
+                default=True,
+            )
+            if not alerts_enabled:
+                return
+
+            from apps.notifications.services import NotificationService
+
+            prod_name = getattr(prod, "name", None) or getattr(
                 prod, "product_name", f"Producto #{inventory_locked.pk}"
             )
-            min_stock = getattr(
-                inventory_locked, "min_stock", Decimal("0.00")
-            ) or Decimal("0.00")
+            if not isinstance(prod_name, str):
+                prod_name = f"Producto #{inventory_locked.pk}"
+            raw_min_stock = getattr(inventory_locked, "minimum_stock", None)
+            min_stock = (
+                raw_min_stock
+                if isinstance(raw_min_stock, Decimal)
+                else Decimal(str(raw_min_stock))
+                if isinstance(raw_min_stock, (int, float))
+                else Decimal("0.00")
+            )
             current = inventory_locked.current_stock
 
             if current <= Decimal("0.00"):
@@ -359,4 +443,8 @@ class InventoryService(BaseService[Inventory]):
                     origin_id=str(inventory_locked.pk),
                 )
         except Exception:
-            pass
+            logger.warning(
+                "Error al evaluar o notificar umbral de stock para inventario #%s.",
+                getattr(inventory_locked, "pk", "?"),
+                exc_info=True,
+            )

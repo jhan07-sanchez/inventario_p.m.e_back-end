@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal
 
 from django.db import models, transaction
@@ -12,9 +13,13 @@ from apps.core.exceptions.custom_exceptions import (
     CashRegisterNotFoundException,
     CashSessionAlreadyOpenException,
     CashSessionClosedException,
+    CashSessionNotFoundException,
     InvalidCashAmountException,
 )
 from apps.core.services.base_service import BaseService
+from apps.core.tenant import ensure_belongs_to_company
+
+logger = logging.getLogger(__name__)
 
 
 class CashSessionService(BaseService[CashSession]):
@@ -27,7 +32,11 @@ class CashSessionService(BaseService[CashSession]):
 
     @staticmethod
     @transaction.atomic
-    def open_session(dto: CashSessionOpenDto, user) -> CashSession:
+    def open_session(
+        dto: CashSessionOpenDto,
+        user,
+        company_id: int | None = None,
+    ) -> CashSession:
         try:
             register = CashRegister.objects.select_for_update().get(
                 pk=dto.cash_register_id, is_active=True
@@ -35,7 +44,10 @@ class CashSessionService(BaseService[CashSession]):
         except CashRegister.DoesNotExist:
             raise CashRegisterNotFoundException()
 
-        company_id = getattr(register, "company_id", None)
+        if company_id is not None:
+            ensure_belongs_to_company(register, company_id, label="La caja registradora")
+        else:
+            company_id = getattr(register, "company_id", None)
 
         if CashSession.objects.filter(
             company_id=company_id,
@@ -79,15 +91,25 @@ class CashSessionService(BaseService[CashSession]):
                 origin_id=str(session.pk),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al notificar apertura de sesión de caja #%s.",
+                session.pk,
+                exc_info=True,
+            )
 
         return session
 
     @staticmethod
     @transaction.atomic
-    def close_session(session: CashSession, dto: CashSessionCloseDto) -> CashSession:
-        # Bloqueo pesimista para sincronizar con movimientos concurrentes de venta
-        session = CashSession.objects.select_for_update().get(pk=session.pk)
+    def close_session(
+        session: CashSession,
+        dto: CashSessionCloseDto,
+    ) -> CashSession:
+        try:
+            # Bloqueo pesimista para sincronizar con movimientos concurrentes de venta
+            session = CashSession.objects.select_for_update().get(pk=session.pk)
+        except CashSession.DoesNotExist:
+            raise CashSessionNotFoundException()
 
         if session.status != CashSession.SessionStatus.OPEN:
             raise CashSessionClosedException()
@@ -152,6 +174,10 @@ class CashSessionService(BaseService[CashSession]):
                     origin_id=str(session.pk),
                 )
             except Exception:
-                pass
+                logger.warning(
+                    "Error al notificar diferencia en cierre de sesión de caja #%s.",
+                    session.pk,
+                    exc_info=True,
+                )
 
         return session

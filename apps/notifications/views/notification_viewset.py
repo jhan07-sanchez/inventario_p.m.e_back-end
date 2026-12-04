@@ -84,7 +84,9 @@ class NotificationViewSet(BaseViewSet):
         """
         Retorna el detalle de una notificación propia verificando IDOR.
         """
-        notif = self.selector.get_notification_for_user(pk, request.user)
+        notif = self.selector.get_notification_for_user(
+            pk, request.user, company_id=self.get_company_id(request)
+        )
         if not notif:
             return self.error_response(
                 message="Notificación no encontrada o no pertenece al usuario.",
@@ -124,7 +126,9 @@ class NotificationViewSet(BaseViewSet):
         """
         Marca una notificación como leída.
         """
-        notif = self.service.mark_as_read(pk, request.user)
+        notif = self.service.mark_as_read(
+            pk, request.user, company_id=self.get_company_id(request)
+        )
         if not notif:
             return self.error_response(
                 message="Notificación no encontrada o no pertenece al usuario.",
@@ -143,7 +147,9 @@ class NotificationViewSet(BaseViewSet):
         """
         Marca una notificación como no leída.
         """
-        notif = self.service.mark_as_unread(pk, request.user)
+        notif = self.service.mark_as_unread(
+            pk, request.user, company_id=self.get_company_id(request)
+        )
         if not notif:
             return self.error_response(
                 message="Notificación no encontrada o no pertenece al usuario.",
@@ -174,7 +180,9 @@ class NotificationViewSet(BaseViewSet):
         """
         Elimina lógicamente una notificación propia.
         """
-        deleted = self.service.soft_delete_notification(pk, request.user)
+        deleted = self.service.soft_delete_notification(
+            pk, request.user, company_id=self.get_company_id(request)
+        )
         if not deleted:
             return self.error_response(
                 message="Notificación no encontrada o no pertenece al usuario.",

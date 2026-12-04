@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -36,7 +37,15 @@ class SupplierViewSet(BaseViewSet):
 
     permission_classes = [IsAuthenticatedAndActive]
     filter_backends = [SearchFilter, OrderingFilter]
-    search_fields = ["name", "document_number", "contact_name", "email", "phone"]
+    search_fields = [
+        "business_name",
+        "first_name",
+        "last_name",
+        "document_number",
+        "email",
+        "phone",
+        "city",
+    ]
 
     def get_permissions(self):
         """
@@ -91,7 +100,7 @@ class SupplierViewSet(BaseViewSet):
         Las consultas son delegadas al SupplierSelector y aisladas por tenant.
         """
 
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
         qs = SupplierSelector.get_suppliers(company_id=company_id)
         return self.isolate_queryset(qs)
 
@@ -189,13 +198,24 @@ class SupplierViewSet(BaseViewSet):
 
         try:
             validated_data = dict(serializer.validated_data)
-            company_id = getattr(request, "company_id", None)
+            company_id = self.get_company_id(request)
             if (
                 company_id
                 and "company" not in validated_data
                 and "company_id" not in validated_data
             ):
                 validated_data["company_id"] = company_id
+            elif (
+                not company_id
+                and "company" not in validated_data
+                and "company_id" not in validated_data
+                and not getattr(request.user, "is_superuser", False)
+            ):
+                return self.error_response(
+                    message="Se requiere una empresa activa para crear proveedores.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
 
             supplier = SupplierService.create_supplier(
                 validated_data,
@@ -339,12 +359,10 @@ class SupplierViewSet(BaseViewSet):
         Restaura un proveedor previamente desactivado garantizando aislamiento tenant.
         """
 
-        company_id = getattr(request, "company_id", None)
-        supplier = SupplierSelector.get_supplier_by_id(
-            pk,
-            include_deleted=True,
-            company_id=company_id,
+        qs = self.isolate_queryset(
+            SupplierSelector().get_queryset(include_deleted=True)
         )
+        supplier = get_object_or_404(qs, pk=pk)
 
         try:
             SupplierService.restore_supplier(

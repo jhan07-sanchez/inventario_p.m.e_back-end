@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -22,6 +23,8 @@ from apps.invoices.models import Invoice
 from apps.products.models import Product
 from apps.sales.dto.sale_dto import SaleCreateDto
 from apps.sales.models import Sale, SaleDetail
+
+logger = logging.getLogger(__name__)
 
 
 class SaleService(BaseService[Sale]):
@@ -219,6 +222,7 @@ class SaleService(BaseService[Sale]):
         permanezca en estado PENDING.
         """
 
+        sale = Sale.objects.select_for_update().get(pk=sale.pk)
         if sale.status != Sale.SaleStatus.PENDING:
             raise InvalidSaleStateException(
                 "Solo se pueden actualizar ventas en estado Pendiente (PENDING)."
@@ -264,6 +268,7 @@ class SaleService(BaseService[Sale]):
         Cada detalle genera un movimiento EXIT.
         """
 
+        sale = Sale.objects.select_for_update().get(pk=sale.pk)
         if sale.status != Sale.SaleStatus.PENDING:
             raise InvalidSaleTransitionException(
                 "Solo las ventas Pendientes pueden ser completadas."
@@ -341,13 +346,17 @@ class SaleService(BaseService[Sale]):
 
             NotificationService().notify_sale_completed(
                 sale_number=str(getattr(sale, "sale_number", sale.pk)),
-                total_amount=float(getattr(sale, "total_amount", 0.0)),
+                total_amount=float(getattr(sale, "total", Decimal("0.00")) or 0.0),
                 company_id=getattr(sale, "company_id", None),
                 origin_id=str(sale.pk),
                 exclude_user_id=getattr(user, "pk", None),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al notificar venta completada #%s.",
+                sale.pk,
+                exc_info=True,
+            )
 
         return sale
 
@@ -408,8 +417,21 @@ class SaleService(BaseService[Sale]):
 
             inventory = detail.product.inventory
 
-            # Validar stock disponible antes de descontar
-            if inventory.current_stock < detail.quantity:
+            # Validar stock disponible según la configuración empresarial
+            from apps.configuration.services.company_parameter_service import (
+                CompanyParameterService,
+            )
+
+            effective_company_id = sale.company_id or getattr(
+                detail.product, "company_id", None
+            )
+            allow_negative = CompanyParameterService.get_typed_value(
+                "ALLOW_NEGATIVE_STOCK",
+                company_id=effective_company_id,
+                default=False,
+            )
+
+            if not allow_negative and inventory.current_stock < detail.quantity:
                 raise ValidationError(
                     f"Stock insuficiente para '{detail.product.name}'. "
                     f"Disponible: {inventory.current_stock}, "
@@ -443,13 +465,17 @@ class SaleService(BaseService[Sale]):
 
             NotificationService().notify_sale_completed(
                 sale_number=str(getattr(sale, "sale_number", sale.pk)),
-                total_amount=float(getattr(sale, "total_amount", 0.0)),
+                total_amount=float(getattr(sale, "total", Decimal("0.00")) or 0.0),
                 company_id=getattr(sale, "company_id", None),
                 origin_id=str(sale.pk),
                 exclude_user_id=getattr(user, "pk", None),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al notificar venta completada #%s.",
+                sale.pk,
+                exc_info=True,
+            )
 
         return sale
 
@@ -476,24 +502,15 @@ class SaleService(BaseService[Sale]):
         from apps.invoices.models import Invoice, InvoiceTemplate
         from apps.invoices.services.invoice_service import InvoiceService
 
-        template = (
-            InvoiceTemplate.objects.filter(
-                company_id=sale.company_id,
-                document_type=InvoiceTemplate.DocumentType.SALE_INVOICE,
-                is_active=True,
-            )
-            .order_by("-is_default")
-            .first()
-        )
+        base_tmpl_qs = InvoiceTemplate.objects.filter(
+            document_type=InvoiceTemplate.DocumentType.SALE_INVOICE,
+            is_active=True,
+        ).order_by("-is_default")
+        template = None
+        if sale.company_id is not None:
+            template = base_tmpl_qs.filter(company_id=sale.company_id).first()
         if template is None:
-            template = (
-                InvoiceTemplate.objects.filter(
-                    document_type=InvoiceTemplate.DocumentType.SALE_INVOICE,
-                    is_active=True,
-                )
-                .order_by("-is_default")
-                .first()
-            )
+            template = base_tmpl_qs.filter(company__isnull=True).first()
 
         if template is None:
             raise ValidationError(
@@ -670,6 +687,7 @@ class SaleService(BaseService[Sale]):
         Desactiva lógicamente una venta.
         """
 
+        sale = Sale.objects.select_for_update().get(pk=sale.pk)
         if not sale.is_active:
             raise ValidationError("La venta ya se encuentra desactivada.")
 
@@ -684,6 +702,7 @@ class SaleService(BaseService[Sale]):
         Restaura lógicamente una venta.
         """
 
+        sale = Sale.all_objects.select_for_update().get(pk=sale.pk)
         if sale.is_active:
             return sale
 
@@ -764,12 +783,16 @@ class SaleService(BaseService[Sale]):
                 if PaymentMethod.is_cash(sale.payment_method)
                 else FinancialAccount.AccountType.BANK
             )
-            account_qs = FinancialAccount.objects.filter(
-                account_type=account_type, is_active=True
-            )
             if sale.company_id:
-                account_qs = account_qs.filter(company_id=sale.company_id)
-            account = account_qs.first()
+                account = (
+                    FinancialAccount.objects.filter(
+                        company_id=sale.company_id,
+                        account_type=account_type,
+                        is_active=True,
+                    ).first()
+                )
+            else:
+                account = None
 
             if account:
                 movement_dto = FinancialMovementCreateDTO(

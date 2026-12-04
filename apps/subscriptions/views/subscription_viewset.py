@@ -105,13 +105,16 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Solo el dueño o administrador puede cambiar de plan
+        # Solo el dueño o administrador activo puede cambiar de plan
         membership = request.user.memberships.filter(
-            company=company, is_active=True
+            company=company, is_active=True, status="ACTIVE"
         ).first()
-        if not membership or (
-            not membership.is_owner
-            and getattr(membership.role, "role_name", "") != "ADMIN"
+        if not getattr(request.user, "is_superuser", False) and (
+            not membership
+            or (
+                not membership.is_owner
+                and getattr(membership.role, "role_name", "") != "ADMIN"
+            )
         ):
             return ApiResponse.error(
                 message="Solo el propietario o administrador de la empresa puede modificar el plan de suscripción.",

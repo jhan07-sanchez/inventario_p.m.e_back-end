@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -91,7 +92,7 @@ class ProductViewSet(BaseViewSet):
         """
         Retorna el queryset de productos confinado al tenant activo.
         """
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
         qs = ProductSelector.get_products(company_id=company_id)
         return self.isolate_queryset(qs)
 
@@ -188,8 +189,28 @@ class ProductViewSet(BaseViewSet):
         )
 
         try:
+            validated_data = dict(serializer.validated_data)
+            company_id = self.get_company_id(request)
+            if (
+                company_id
+                and "company" not in validated_data
+                and "company_id" not in validated_data
+            ):
+                validated_data["company_id"] = company_id
+            elif (
+                not company_id
+                and "company" not in validated_data
+                and "company_id" not in validated_data
+                and not getattr(request.user, "is_superuser", False)
+            ):
+                return self.error_response(
+                    message="Se requiere una empresa activa para crear productos.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
             product = ProductService.create_product(
-                serializer.validated_data,
+                validated_data,
             )
 
             response_serializer = ProductDetailSerializer(
@@ -330,12 +351,10 @@ class ProductViewSet(BaseViewSet):
         Restaura un producto previamente desactivado.
         """
 
-        company_id = getattr(request, "company_id", None)
-        product = ProductSelector.get_by_id(
-            pk,
-            include_deleted=True,
-            company_id=company_id,
+        qs = self.isolate_queryset(
+            ProductSelector().get_queryset(include_deleted=True)
         )
+        product = get_object_or_404(qs, id_product=pk)
 
         try:
             ProductService.restore_product(
@@ -384,7 +403,14 @@ class ProductViewSet(BaseViewSet):
             limit = 20
 
         limit = max(1, min(limit, 50))
-        company_id = getattr(request, "company_id", None)
+        company_id = self.get_company_id(request)
+        if company_id is None and not getattr(request.user, "is_superuser", False):
+            return self.success_response(
+                message="Productos obtenidos correctamente.",
+                code="PRODUCTS_SEARCHED",
+                data=[],
+                status_code=status.HTTP_200_OK,
+            )
 
         products = ProductSelector.search_products(
             query=query,

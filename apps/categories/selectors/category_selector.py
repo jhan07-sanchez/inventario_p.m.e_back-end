@@ -13,31 +13,40 @@ class CategorySelector(BaseSelector[Category]):
     def __init__(self):
         super().__init__(Category)
 
-    def get_queryset(self, include_deleted: bool = False) -> QuerySet[Category]:
+    def get_queryset(
+        self,
+        include_deleted: bool = False,
+        company_id: int | None = None,
+    ) -> QuerySet[Category]:
         """
         Retorna el queryset base de categorías ordenadas por nombre.
         """
-        return super().get_queryset(include_deleted=include_deleted).order_by("name")
+        return (
+            super()
+            .get_queryset(include_deleted=include_deleted, company_id=company_id)
+            .order_by("name")
+        )
 
     @staticmethod
-    def get_categories() -> QuerySet[Category]:
+    def get_categories(company_id: int | None = None) -> QuerySet[Category]:
         """
         Retorna todas las categorías ordenadas según
         la configuración del modelo.
         """
-        return CategorySelector().get_all()
+        return CategorySelector().get_all(company_id=company_id)
 
     @staticmethod
-    def get_active_categories() -> QuerySet[Category]:
+    def get_active_categories(company_id: int | None = None) -> QuerySet[Category]:
         """
         Retorna únicamente las categorías activas.
         """
-        return CategorySelector().get_active()
+        return CategorySelector().get_active(company_id=company_id)
 
     @staticmethod
     def get_category_by_id(
         category_id: int,
         include_deleted: bool = False,
+        company_id: int | None = None,
     ) -> Category:
         """
         Obtiene una categoría mediante su identificador.
@@ -46,9 +55,10 @@ class CategorySelector(BaseSelector[Category]):
         no existe.
         """
         manager = Category.all_objects if include_deleted else Category.objects
-        return manager.get(
-            pk=category_id,
-        )
+        qs = manager.filter(pk=category_id)
+        if company_id is not None:
+            qs = qs.filter(company_id=company_id)
+        return qs.get()
 
     @staticmethod
     def get_active_category_by_id(

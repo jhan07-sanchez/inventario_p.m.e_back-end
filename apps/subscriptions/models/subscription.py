@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from django.db import models
 from django.utils import timezone
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 from apps.subscriptions.models.plan import Plan
@@ -74,6 +75,8 @@ class Subscription(ActiveModel):
         default="",
         verbose_name="Notas de Suscripción",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "subscriptions"

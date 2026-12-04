@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 from apps.inventory.models.inventory import Inventory
@@ -84,6 +85,8 @@ class InventoryMovement(ActiveModel):
         verbose_name="Usuario responsable",
         help_text="Usuario que ejecutó o autorizó el movimiento en inventario.",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "inventory_movements"

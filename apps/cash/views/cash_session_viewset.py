@@ -63,7 +63,7 @@ class CashSessionViewSet(BaseGenericViewSet):
         return [permission() for permission in classes]
 
     def get_queryset(self):
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
         qs = CashSessionSelector.get_all(company_id=company_id)
         return self.isolate_queryset(qs)
 
@@ -107,7 +107,13 @@ class CashSessionViewSet(BaseGenericViewSet):
     @cash_session_current_schema
     @action(detail=False, methods=["get"], url_path="current")
     def current(self, request):
-        company_id = getattr(request, "company_id", None)
+        company_id = self.get_company_id(request)
+        if company_id is None and not getattr(request.user, "is_superuser", False):
+            return self.error_response(
+                message="No tienes una sesión de caja abierta.",
+                code="NO_OPEN_SESSION",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
         session = CashSessionSelector.get_current_session(
             request.user, company_id=company_id
         )
@@ -128,20 +134,34 @@ class CashSessionViewSet(BaseGenericViewSet):
     @cash_session_open_schema
     @action(detail=False, methods=["post"], url_path="open")
     def open(self, request):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        def _execute():
+            company_id = self.get_company_id(request)
+            if company_id is None and not getattr(request.user, "is_superuser", False):
+                return self.error_response(
+                    message="Se requiere una empresa activa para abrir sesiones de caja.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
 
-        try:
-            session = CashSessionService.open_session(serializer.to_dto(), request.user)
-            response_serializer = CashSessionRetrieveSerializer(session)
-            return self.success_response(
-                message="Sesión abierta correctamente.",
-                code="CASH_SESSION_OPENED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(e, "Error al abrir sesión de caja.")
+            try:
+                session = CashSessionService.open_session(
+                    serializer.to_dto(),
+                    request.user,
+                    company_id=company_id,
+                )
+                response_serializer = CashSessionRetrieveSerializer(session)
+                return self.success_response(
+                    message="Sesión abierta correctamente.",
+                    code="CASH_SESSION_OPENED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(e, "Error al abrir sesión de caja.")
+
+        return self.run_idempotent(request, "cash.open", _execute)
 
     @cash_session_close_schema
     @action(detail=True, methods=["post"], url_path="close")
@@ -157,20 +177,23 @@ class CashSessionViewSet(BaseGenericViewSet):
                 status_code=status.HTTP_403_FORBIDDEN,
             )
 
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        def _execute():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
 
-        try:
-            session = CashSessionService.close_session(session, serializer.to_dto())
-            response_serializer = CashSessionRetrieveSerializer(session)
-            return self.success_response(
-                message="Sesión cerrada correctamente.",
-                code="CASH_SESSION_CLOSED",
-                data=response_serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(e, "Error al cerrar sesión de caja.")
+            try:
+                closed = CashSessionService.close_session(session, serializer.to_dto())
+                response_serializer = CashSessionRetrieveSerializer(closed)
+                return self.success_response(
+                    message="Sesión cerrada correctamente.",
+                    code="CASH_SESSION_CLOSED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(e, "Error al cerrar sesión de caja.")
+
+        return self.run_idempotent(request, f"cash.close.{session.pk}", _execute)
 
     @cash_session_add_movement_schema
     @action(detail=True, methods=["post"], url_path="movements")
@@ -186,35 +209,31 @@ class CashSessionViewSet(BaseGenericViewSet):
                 status_code=status.HTTP_403_FORBIDDEN,
             )
 
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        def _execute():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
 
-        try:
-            movement = CashMovementService.create_movement(
-                serializer.to_dto(session.id_cash_session)
-            )
-            response_serializer = CashMovementRetrieveSerializer(movement)
-            return self.success_response(
-                message="Movimiento registrado correctamente.",
-                code="CASH_MOVEMENT_CREATED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(e, "Error al registrar movimiento.")
+            try:
+                movement = CashMovementService.create_movement(
+                    serializer.to_dto(session.id_cash_session)
+                )
+                response_serializer = CashMovementRetrieveSerializer(movement)
+                return self.success_response(
+                    message="Movimiento registrado correctamente.",
+                    code="CASH_MOVEMENT_CREATED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(e, "Error al registrar movimiento.")
+
+        return self.run_idempotent(request, f"cash.movement.{session.pk}", _execute)
 
     @cash_session_movements_schema
     @action(detail=True, methods=["get"], url_path="movements/list")
     def movements(self, request, pk=None):
         session = self.get_object()
         movements = CashSessionSelector.get_movements(session.id_cash_session)
-        serializer = CashMovementRetrieveSerializer(movements, many=True)
-        return self.success_response(
-            message="Movimientos obtenidos correctamente.",
-            code="CASH_MOVEMENTS_FETCHED",
-            data=serializer.data,
-            status_code=status.HTTP_200_OK,
-        )
         serializer = CashMovementRetrieveSerializer(movements, many=True)
         return self.success_response(
             message="Movimientos obtenidos correctamente.",
@@ -233,9 +252,38 @@ class CashSessionViewSet(BaseGenericViewSet):
                 code="MISSING_REGISTER_ID",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            register_id_int = int(cash_register_id)
+        except (TypeError, ValueError):
+            return self.error_response(
+                message="El parámetro cash_register_id debe ser un entero válido.",
+                code="INVALID_REGISTER_ID",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        company_id = self.get_company_id(request)
+        if company_id is None and not getattr(request.user, "is_superuser", False):
+            return self.error_response(
+                message="Se requiere una empresa activa para consultar saldos de caja.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        from apps.cash.models.cash_register import CashRegister
+
+        reg_qs = CashRegister.objects.filter(pk=register_id_int, is_active=True)
+        if company_id is not None:
+            reg_qs = reg_qs.filter(company_id=company_id)
+        if not reg_qs.exists():
+            return self.error_response(
+                message="Caja registradora no encontrada.",
+                code="NOT_FOUND",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
 
         last_session = CashSessionSelector.get_last_closed_session(
-            int(cash_register_id)
+            register_id_int,
+            company_id=company_id,
         )
         if not last_session:
             return self.success_response(
@@ -276,7 +324,12 @@ class CashSessionViewSet(BaseGenericViewSet):
     @cash_session_financial_summary_schema
     @action(detail=False, methods=["get"], url_path="financial-summary")
     def financial_summary(self, request):
-        summary = CashSessionSelector.get_financial_summary()
+        company_id = self.get_company_id(request)
+        is_superuser = bool(getattr(request.user, "is_superuser", False))
+        summary = CashSessionSelector.get_financial_summary(
+            company_id=company_id,
+            allow_all=is_superuser and company_id is None,
+        )
         return self.success_response(
             message="Resumen financiero obtenido.",
             code="FINANCIAL_SUMMARY_FETCHED",

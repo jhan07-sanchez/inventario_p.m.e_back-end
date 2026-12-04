@@ -66,12 +66,21 @@ class FinancialAccountService(BaseService[FinancialAccount]):
     @classmethod
     @transaction.atomic
     def update_account(
-        cls, account_id: int, dto: FinancialAccountUpdateDTO
+        cls,
+        account_id: int,
+        dto: FinancialAccountUpdateDTO,
+        company_id: int | None = None,
+        allow_all: bool = True,
     ) -> FinancialAccount:
+        if company_id is None and not allow_all:
+            raise FinancialAccountNotFoundException()
         try:
-            account = FinancialAccount.objects.select_for_update().get(
+            qs = FinancialAccount.objects.select_for_update().filter(
                 pk=account_id, is_active=True
             )
+            if company_id is not None:
+                qs = qs.filter(company_id=company_id)
+            account = qs.get()
         except FinancialAccount.DoesNotExist:
             raise FinancialAccountNotFoundException()
 
@@ -108,11 +117,21 @@ class FinancialAccountService(BaseService[FinancialAccount]):
 
     @classmethod
     @transaction.atomic
-    def deactivate_account(cls, account_id: int) -> None:
+    def deactivate_account(
+        cls,
+        account_id: int,
+        company_id: int | None = None,
+        allow_all: bool = True,
+    ) -> None:
+        if company_id is None and not allow_all:
+            raise FinancialAccountNotFoundException()
         try:
-            account = FinancialAccount.objects.select_for_update().get(
+            qs = FinancialAccount.objects.select_for_update().filter(
                 pk=account_id, is_active=True
             )
+            if company_id is not None:
+                qs = qs.filter(company_id=company_id)
+            account = qs.get()
         except FinancialAccount.DoesNotExist:
             raise FinancialAccountNotFoundException()
 
@@ -120,15 +139,25 @@ class FinancialAccountService(BaseService[FinancialAccount]):
 
     @classmethod
     @transaction.atomic
-    def restore_account(cls, account_id: int) -> FinancialAccount:
+    def restore_account(
+        cls,
+        account_id: int,
+        company_id: int | None = None,
+        allow_all: bool = True,
+    ) -> FinancialAccount:
         """
         Restaura una cuenta financiera previamente desactivada (soft delete).
-        Valida que no exista otra cuenta activa con el mismo nombre.
+        Valida que no exista otra cuenta activa con el mismo nombre dentro de la empresa.
         """
+        if company_id is None and not allow_all:
+            raise FinancialAccountNotFoundException()
         try:
-            account = FinancialAccount.all_objects.select_for_update().get(
+            qs = FinancialAccount.all_objects.select_for_update().filter(
                 pk=account_id
             )
+            if company_id is not None:
+                qs = qs.filter(company_id=company_id)
+            account = qs.get()
         except FinancialAccount.DoesNotExist:
             raise FinancialAccountNotFoundException()
 

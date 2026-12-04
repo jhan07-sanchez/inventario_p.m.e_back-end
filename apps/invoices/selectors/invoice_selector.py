@@ -1,4 +1,4 @@
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.shortcuts import get_object_or_404
 
 from apps.core.selectors.base_selector import BaseSelector
@@ -13,21 +13,25 @@ class InvoiceSelector(BaseSelector[Invoice]):
     def __init__(self):
         super().__init__(Invoice)
 
-    def get_queryset(self, include_deleted: bool = False) -> QuerySet[Invoice]:
+    def get_queryset(
+        self,
+        include_deleted: bool = False,
+        company_id: int | None = None,
+    ) -> QuerySet[Invoice]:
         """
         Retorna el queryset optimizando relaciones de plantilla, origen y detalle.
         """
         return (
             super()
-            .get_queryset(include_deleted=include_deleted)
+            .get_queryset(include_deleted=include_deleted, company_id=company_id)
             .select_related("template", "purchase", "sale")
             .prefetch_related("items", "items__product")
             .order_by("-created_at")
         )
 
     @staticmethod
-    def get_invoices() -> QuerySet[Invoice]:
-        return InvoiceSelector().get_all()
+    def get_invoices(company_id: int | None = None) -> QuerySet[Invoice]:
+        return InvoiceSelector().get_all(company_id=company_id)
 
     @staticmethod
     def attach_payment_totals(invoices) -> None:
@@ -50,11 +54,12 @@ class InvoiceSelector(BaseSelector[Invoice]):
         sale_ids = {
             inv.sale_id for inv in inv_list if inv and getattr(inv, "sale_id", None)
         }
-        pur_ids = {
-            inv.purchase_id
+        pur_by_id = {
+            inv.purchase_id: getattr(inv, "company_id", None)
             for inv in inv_list
             if inv and getattr(inv, "purchase_id", None)
         }
+        pur_ids = set(pur_by_id.keys())
 
         # 1. Pagos por ventas (directo por sale_id)
         sale_payments = {}
@@ -70,22 +75,61 @@ class InvoiceSelector(BaseSelector[Invoice]):
             )
             sale_payments = {p["sale_id"]: p["total"] for p in qs_sales}
 
-        # 2. Pagos por compras (por prefijo COMPRA #)
+        # 2. Pagos por compras (purchase_id directo o prefijo legacy aislado por empresa)
         pur_payments = defaultdict(Decimal)
         if pur_ids:
+            company_ids = {cid for cid in pur_by_id.values() if cid is not None}
+            legacy_filter = Q(purchase__isnull=True) & Q(
+                reference__startswith="COMPRA #"
+            )
+            if company_ids:
+                legacy_filter &= Q(
+                    cash_movements__cash_session__company_id__in=company_ids
+                ) | (
+                    Q(cash_movements__isnull=True)
+                    & (Q(sale__isnull=True) | Q(sale__company_id__in=company_ids))
+                )
+
             purchase_ref_re = re.compile(r"^COMPRA #(\d+)(?:\D|$)")
-            relevant = Payment.objects.filter(
-                reference__startswith="COMPRA #",
-                status=Payment.PaymentStatus.COMPLETED,
-                is_active=True,
-            ).values("reference", "amount")
+            relevant = (
+                Payment.objects.filter(
+                    Q(purchase_id__in=pur_ids) | legacy_filter,
+                    status=Payment.PaymentStatus.COMPLETED,
+                    is_active=True,
+                )
+                .distinct()
+                .values(
+                    "id_payment",
+                    "purchase_id",
+                    "reference",
+                    "amount",
+                    "cash_movements__cash_session__company_id",
+                    "sale__company_id",
+                )
+            )
+            seen = set()
             for p in relevant:
-                ref = p.get("reference") or ""
-                m = purchase_ref_re.match(ref)
-                if m:
-                    pid = int(m.group(1))
-                    if pid in pur_ids:
-                        pur_payments[pid] += p["amount"]
+                pay_pk = p.get("id_payment")
+                if pay_pk in seen:
+                    continue
+                seen.add(pay_pk)
+                direct_pid = p.get("purchase_id")
+                if direct_pid and direct_pid in pur_ids:
+                    pur_payments[direct_pid] += p["amount"]
+                else:
+                    ref = p.get("reference") or ""
+                    m = purchase_ref_re.match(ref)
+                    if m:
+                        pid = int(m.group(1))
+                        if pid in pur_ids:
+                            expected_cid = pur_by_id.get(pid)
+                            pay_cid = p.get("cash_movements__cash_session__company_id")
+                            sale_cid = p.get("sale__company_id")
+                            if expected_cid is None or (
+                                pay_cid in (None, expected_cid)
+                                and sale_cid in (None, expected_cid)
+                            ):
+                                pur_payments[pid] += p["amount"]
 
         # 3. Asignar _cached_payment_info
         for inv in inv_list:
@@ -111,30 +155,45 @@ class InvoiceSelector(BaseSelector[Invoice]):
             }
 
     @staticmethod
-    def get_active_invoices() -> QuerySet[Invoice]:
+    def get_active_invoices(company_id: int | None = None) -> QuerySet[Invoice]:
         """
         Retorna únicamente las facturas activas.
         """
-        return InvoiceSelector().get_active()
+        return InvoiceSelector().get_active(company_id=company_id)
 
     @staticmethod
-    def invoice_exists(*, invoice_number: str) -> bool:
+    def invoice_exists(
+        *, invoice_number: str, company_id: int | None = None
+    ) -> bool:
         """
         Verifica si existe una factura por su número.
         """
-        return InvoiceSelector().exists(invoice_number=invoice_number)
+        filters = {"invoice_number": invoice_number}
+        if company_id is not None:
+            filters["company_id"] = company_id
+        return InvoiceSelector().exists(**filters)
 
     @staticmethod
-    def get_by_id(invoice_id: int, include_deleted: bool = False) -> Invoice:
+    def get_by_id(
+        invoice_id: int,
+        include_deleted: bool = False,
+        company_id: int | None = None,
+    ) -> Invoice:
         return get_object_or_404(
-            InvoiceSelector().get_queryset(include_deleted=include_deleted),
+            InvoiceSelector().get_queryset(
+                include_deleted=include_deleted,
+                company_id=company_id,
+            ),
             id=invoice_id,
         )
 
     @staticmethod
-    def get_by_number(invoice_number: str) -> Invoice:
+    def get_by_number(
+        invoice_number: str,
+        company_id: int | None = None,
+    ) -> Invoice:
         return get_object_or_404(
-            InvoiceSelector().get_queryset(),
+            InvoiceSelector().get_queryset(company_id=company_id),
             invoice_number=invoice_number,
         )
 
@@ -147,8 +206,9 @@ class InvoiceSelector(BaseSelector[Invoice]):
         purchase: int | None = None,
         sale: int | None = None,
         invoice_number: str | None = None,
+        company_id: int | None = None,
     ) -> QuerySet[Invoice]:
-        queryset = InvoiceSelector().get_queryset()
+        queryset = InvoiceSelector().get_queryset(company_id=company_id)
 
         if document_type:
             queryset = queryset.filter(document_type=document_type)

@@ -50,18 +50,29 @@ El sistema implementa una arquitectura modular desacoplada:
 
 ---
 
-## 3. Caché y Concurrencia Multi-Worker
+## 3. Caché, Base de Datos (PgBouncer) y Concurrencia Multi-Worker
 
-Para despliegues en producción con Gunicorn multi-worker (`config/settings/production.py`):
-- **Soporte Redis:** Configurable vía variable de entorno `REDIS_URL`.
-- **Soporte DatabaseCache:** Configurable vía `USE_DATABASE_CACHE=True` (tabla `cache_table`).
-- **LocMemCache:** Utilizado exclusivamente como fallback para desarrollo local y ejecución de pruebas.
-- **Versionado de Caché:** Implementado en `FinanceCacheService` y `DashboardMetricsService` para invalidaciones atómicas en $O(1)$.
-- **Aislamiento Multi-Tenant de Caché:** Claves prefijadas por inquilino (`company_info_{id}`, `finance_dash_{cid}_v{ver}_...`).
+- **PostgreSQL + PgBouncer Transaction Pooler (`config/settings/base.py`):**
+  - Configurado con `CONN_MAX_AGE=0`, `CONN_HEALTH_CHECKS=True` y `DISABLE_SERVER_SIDE_CURSORS=True` para compatibilidad segura con el pooler transaccional de Supabase (puerto `6543`).
+  - Las mutaciones críticas en servicios (`InventoryService`, `SaleService`, `PurchaseService`, `PurchasePaymentService`, `CashSessionService`, `CashMovementService`, `InvoiceService`, `InvoiceTemplateService`, `FinancialMovementService`, `FinancialReconciliationService`, `FinancialTransferService`, `SaaSSubscriptionService`) usan `@transaction.atomic` y bloqueos pesimistas (`select_for_update()`).
+- **Caché multi-worker (`config/settings/production.py`):**
+  - Soporta `DatabaseCache` compartido en PostgreSQL mediante `USE_DATABASE_CACHE=True` (requiere `python manage.py createcachetable`), además de compatibilidad con `REDIS_URL` si está configurado o `LocMemCache` como respaldo en desarrollo/testing.
+  - Invalidación versionada y prefijada por empresa (`company_info_{id}`, `invoice_default_template_{cid}_{type}`, `user_permissions_{uid}_{cid}`, `finance_dash_{cid}_v{ver}_...`), eliminando llamadas globales destructivas a `cache.clear()`.
 
 ---
 
-## 4. Auditoría y Trazabilidad
+## 4. Idempotencia HTTP Transaccional
 
-- **`AuditMiddleware`:** Captura peticiones mutantes (`POST`, `PUT`, `PATCH`, `DELETE`), enmascara campos confidenciales (`password`, `token`, `secret`) y despacha la persistencia a un pool asíncrono `ThreadPoolExecutor(max_workers=5)` sin bloquear la respuesta HTTP.
-- **`django-simple-history`:** Auditoría a nivel de fila (`HistoricalRecords`) en modelos críticos del ERP.
+- **Modelo y Servicio (`apps.core.models.IdempotencyKey`, `apps.core.services.IdempotencyService`):**
+  - Clave única compuesta por `(company_scope, user, scope, idempotency_key)` con payload hash SHA-256 canónico (`request_method`, `request_path`, `company_scope`, `body`).
+  - Integrado mediante `BaseResponseMixin.run_idempotent()` en endpoints críticos: ventas (`create`, `complete`, `cancel`, `quick-sale`), compras (`create`, `receive`, `complete`, `cancel`, `pay`), sesiones y movimientos de caja (`open`, `close`, `add_movement`), facturación (`create`, `issue`, `cancel`), inventario (`entry`, `exit`, `adjustment`) y tesorería (`FinancialMovement`, `FinancialTransfer` `create`/`reverse`/`cancel`).
+  - Reintentos idénticos devuelven la respuesta original (`X-Idempotency-Replayed: true`) sin re-ejecutar mutaciones; payloads distintos bajo la misma clave retornan `409 IDEMPOTENCY_CONFLICT`; respuestas no exitosas liberan la clave `IN_PROGRESS` para reintento seguro.
+
+---
+
+## 5. Auditoría y Trazabilidad
+
+- **`AuditMiddleware`:** Captura peticiones mutantes (`POST`, `PUT`, `PATCH`, `DELETE`), enmascara campos confidenciales (`password`, `token`, `secret`) y despacha la persistencia sin bloquear la respuesta HTTP.
+- **`django-simple-history` y `/api/v1/history/` (`SystemHistoryViewSet`):**
+  - Cobertura `HistoricalRecords` completa en usuarios, roles, membresías, empresas, parámetros (`GlobalParameter`, `CompanyParameter`), catálogo/contactos (`Category`, `Product`, `Customer`, `Supplier`), inventario, compras, ventas, facturación, caja, pagos, finanzas/tesorería y suscripciones (`Plan`, `Subscription`, `SubscriptionPayment`).
+  - Las consultas en `SystemHistoryViewSet` aplican aislamiento estricto por `company_id` (y restringen `?model=plan` únicamente a superusuarios).

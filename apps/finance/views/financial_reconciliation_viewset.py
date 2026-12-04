@@ -56,15 +56,18 @@ class FinancialReconciliationViewSet(BaseViewSet):
         return [permission() for permission in classes]
 
     def get_queryset(self):
-        company_id = getattr(
-            self.request, "company_id", None
-        ) or self.request.query_params.get("company_id")
+        company_id = self.get_company_id(self.request)
         account_id = self.request.query_params.get("account_id")
         status_param = self.request.query_params.get("status")
 
+        try:
+            parsed_account_id = int(account_id) if account_id is not None else None
+        except (TypeError, ValueError):
+            parsed_account_id = -1
+
         qs = FinancialReconciliationSelector.get_reconciliations(
             company_id=int(company_id) if company_id else None,
-            account_id=int(account_id) if account_id else None,
+            account_id=parsed_account_id,
             status=status_param,
         )
         return self.isolate_queryset(qs)
@@ -103,6 +106,14 @@ class FinancialReconciliationViewSet(BaseViewSet):
 
     @finance_reconciliation_create_schema
     def create(self, request, *args, **kwargs):
+        company_id = self.get_company_id(request)
+        if company_id is None and not getattr(request.user, "is_superuser", False):
+            return self.error_response(
+                message="Se requiere una empresa activa para iniciar conciliaciones financieras.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -110,7 +121,7 @@ class FinancialReconciliationViewSet(BaseViewSet):
             recon = FinancialReconciliationService.create_reconciliation(
                 serializer.to_dto(),
                 user=request.user,
-                company_id=getattr(request, "company_id", None),
+                company_id=company_id,
             )
             output = FinancialReconciliationListSerializer(recon).data
             return self.success_response(
@@ -130,7 +141,9 @@ class FinancialReconciliationViewSet(BaseViewSet):
         recon = self.get_object()
         try:
             closed_recon = FinancialReconciliationService.close_reconciliation(
-                reconciliation_id=recon.pk, user=request.user
+                reconciliation_id=recon.pk,
+                user=request.user,
+                company_id=self.get_company_id(request),
             )
             output = FinancialReconciliationListSerializer(closed_recon).data
             return self.success_response(

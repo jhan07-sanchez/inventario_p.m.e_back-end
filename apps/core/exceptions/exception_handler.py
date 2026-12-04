@@ -63,7 +63,14 @@ def custom_exception_handler(exc, context):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        logger.error(f"Error interno: {exc}", exc_info=True)
+        from apps.core.context import get_current_company_id, get_current_request_id
+
+        req_id = get_current_request_id()
+        comp_id = get_current_company_id()
+        logger.error(
+            f"Error interno: {exc} [request_id={req_id} company_id={comp_id}]",
+            exc_info=True,
+        )
         return Response(
             {
                 "success": False,

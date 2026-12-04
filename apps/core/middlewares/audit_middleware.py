@@ -2,12 +2,14 @@ import atexit
 import json
 import logging
 import sys
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 from django.db import connection
 from django.utils.deprecation import MiddlewareMixin
 
+from apps.core.context import reset_current_request_id, set_current_request_id
 from apps.core.models.audit_log import AuditLog
 
 # Executor global para evitar thread exhaustion en producción/desarrollo
@@ -83,6 +85,11 @@ class AuditMiddleware(MiddlewareMixin):
             connection.close()
 
     def __call__(self, request):
+        raw_req_id = request.META.get("HTTP_X_REQUEST_ID", "").strip()
+        request_id = raw_req_id[:64] if raw_req_id else uuid.uuid4().hex
+        request.request_id = request_id
+        req_token = set_current_request_id(request_id)
+
         payload = {}
         content_type = request.META.get("CONTENT_TYPE", "")
 
@@ -105,7 +112,16 @@ class AuditMiddleware(MiddlewareMixin):
         masked_payload = self._mask_sensitive_data(payload)
 
         # Continúa la ejecución normal de la petición (aquí se llama a la vista)
-        response = self.get_response(request)
+        try:
+            response = self.get_response(request)
+        finally:
+            try:
+                reset_current_request_id(req_token)
+            except Exception:
+                pass
+
+        if hasattr(response, "__setitem__"):
+            response["X-Request-ID"] = request_id
 
         # Solo guardaremos registro de acciones que mutan datos (se excluye GET, OPTIONS, etc.)
         if request.method in ["POST", "PUT", "PATCH", "DELETE"]:
@@ -123,6 +139,8 @@ class AuditMiddleware(MiddlewareMixin):
                 company_id = getattr(request.company, "id_company", None) or getattr(
                     request.company, "pk", None
                 )
+            if isinstance(masked_payload, dict) and "request_id" not in masked_payload:
+                masked_payload = {**masked_payload, "request_id": request_id}
 
             if self._is_testing():
                 # En pruebas ejecutamos en el mismo hilo/conexión para evitar violaciones

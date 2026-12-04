@@ -16,6 +16,7 @@ from apps.cash.selectors.cash_session_selector import CashSessionSelector
 from apps.cash.services.cash_movement_service import CashMovementService
 from apps.cash.services.cash_session_service import CashSessionService
 from apps.categories.models.category import Category
+from apps.company_info.models import CompanyInfo
 from apps.core.enums import PaymentMethod, PaymentStatus
 from apps.core.exceptions.custom_exceptions import (
     BusinessException,
@@ -30,8 +31,10 @@ from apps.purchases.dto.purchase_dto import (
 )
 from apps.purchases.services.purchase_payment_service import PurchasePaymentService
 from apps.purchases.services.purchase_service import PurchaseService
+from apps.subscriptions.models import Plan
+from apps.subscriptions.services.subscription_service import SubscriptionService
 from apps.suppliers.models.supplier import Supplier
-from apps.users.models import Role, User, UserRole
+from apps.users.models import CompanyMembership, Role, User, UserRole
 
 
 class CashFinancialAuditTests(TestCase):
@@ -43,6 +46,10 @@ class CashFinancialAuditTests(TestCase):
     def setUp(self):
         cache.clear()
         self.client = APIClient()
+        self.company = CompanyInfo.objects.create(
+            business_name="Auditoría Caja Test S.A.S.",
+            tax_id="900111006-1",
+        )
 
         # Usuario cajero / compras
         self.user = User.objects.create_user(
@@ -64,20 +71,46 @@ class CashFinancialAuditTests(TestCase):
             },
         )
         UserRole.objects.create(user=self.user, role=self.role)
+        CompanyMembership.objects.create(
+            user=self.user,
+            company=self.company,
+            role=self.role,
+            is_owner=True,
+            is_active=True,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
+        self.plan = Plan.objects.create(
+            code="CASH_AUDIT_FULL",
+            name="Plan Caja y Compras",
+            price=Decimal("0.00"),
+            billing_cycle=Plan.BillingCycle.MONTHLY,
+            max_users=10,
+            max_products=1000,
+            max_invoices_per_month=1000,
+            enabled_modules=["cash", "purchases", "products", "categories", "suppliers"],
+            is_active=True,
+        )
+        SubscriptionService.assign_or_renew_plan(
+            self.company, self.plan, duration_days=365
+        )
 
         # Caja registradora
         self.register = CashRegister.objects.create(
-            name="Caja Principal Auditoría", description="Caja para pruebas"
+            company=self.company,
+            name="Caja Principal Auditoría",
+            description="Caja para pruebas",
         )
 
         # Proveedor y Producto para compras
         self.supplier = Supplier.objects.create(
+            company=self.company,
             document_number="900123456",
             business_name="Distribuidora Mayorista S.A.S.",
             phone="3001234567",
         )
-        self.category = Category.objects.create(name="Insumos")
+        self.category = Category.objects.create(company=self.company, name="Insumos")
         self.product = Product.objects.create(
+            company=self.company,
             code="INS-01",
             name="Insumo A",
             category=self.category,

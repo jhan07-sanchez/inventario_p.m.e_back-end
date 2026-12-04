@@ -50,7 +50,10 @@ class PurchasePaymentService:
         from apps.purchases.selectors.purchase_selector import PurchaseSelector
 
         existing_payments = Payment.objects.filter(
-            PurchaseSelector.get_purchase_payment_filter(purchase.id_purchase),
+            PurchaseSelector.get_purchase_payment_filter(
+                purchase.id_purchase,
+                company_id=getattr(purchase, "company_id", None),
+            ),
             status=Payment.PaymentStatus.COMPLETED,
             is_active=True,
         )
@@ -113,7 +116,9 @@ class PurchasePaymentService:
                     and purchase.company_id
                     and session.company_id != purchase.company_id
                 ):
-                    session = None
+                    raise ValidationError(
+                        "La sesión de caja seleccionada no pertenece a la empresa de la compra."
+                    )
             else:
                 session = CashSessionSelector.get_current_session(
                     user, company_id=purchase.company_id
@@ -179,16 +184,25 @@ class PurchasePaymentService:
         }
 
     @staticmethod
-    def get_purchase_payment_summary(purchase_id: int) -> dict:
+    def get_purchase_payment_summary(
+        purchase_id: int,
+        company_id: int | None = None,
+    ) -> dict:
         try:
-            purchase = Purchase.objects.get(pk=purchase_id, is_active=True)
+            qs = Purchase.objects.filter(pk=purchase_id, is_active=True)
+            if company_id is not None:
+                qs = qs.filter(company_id=company_id)
+            purchase = qs.get()
         except Purchase.DoesNotExist:
             raise PurchaseNotFoundException()
 
         from apps.purchases.selectors.purchase_selector import PurchaseSelector
 
         payments = Payment.objects.filter(
-            PurchaseSelector.get_purchase_payment_filter(purchase.id_purchase),
+            PurchaseSelector.get_purchase_payment_filter(
+                purchase.id_purchase,
+                company_id=getattr(purchase, "company_id", None),
+            ),
             is_active=True,
         ).order_by("-created_at")
 

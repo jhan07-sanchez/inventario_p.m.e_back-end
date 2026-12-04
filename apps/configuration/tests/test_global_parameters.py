@@ -15,7 +15,7 @@ class GlobalParameterTests(TestCase):
     def setUp(self):
         cache.clear()
         self.client = APIClient()
-        self.user = User.objects.create_user(
+        self.user = User.objects.create_superuser(
             username="config_admin",
             password="adminpassword123",
             email="config_admin@example.com",

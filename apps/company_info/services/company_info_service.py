@@ -60,14 +60,20 @@ class CompanyInfoService(BaseService[CompanyInfo]):
         )
 
         if owner_user:
+            from apps.core.security.services.permission_service import PermissionService
             from apps.users.models import CompanyMembership, Role
 
-            # Asignar rol de Administrador o crear membresía
+            # Asignar rol global de Administrador (nunca tomar roles privados de otras empresas)
             admin_role = (
                 Role.objects.filter(
-                    role_name__icontains="admin", is_active=True
+                    company__isnull=True,
+                    role_name__icontains="admin",
+                    is_active=True,
                 ).first()
-                or Role.objects.filter(is_active=True).first()
+                or Role.objects.filter(
+                    company__isnull=True,
+                    is_active=True,
+                ).first()
             )
             if admin_role:
                 CompanyMembership.objects.create(
@@ -77,6 +83,10 @@ class CompanyInfoService(BaseService[CompanyInfo]):
                     is_owner=True,
                     status=CompanyMembership.MembershipStatus.ACTIVE,
                     is_active=True,
+                )
+                PermissionService.invalidate_user_cache(
+                    user_id=owner_user.pk,
+                    company_id=company.id_company,
                 )
 
         CompanyInfoService._invalidate_cache(company.id_company)

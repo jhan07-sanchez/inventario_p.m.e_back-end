@@ -29,16 +29,21 @@ class TenantSelector(BaseSelector[ModelType], Generic[ModelType]):
         self,
         company: Any = None,
         include_deleted: bool = False,
+        allow_all: bool = False,
     ) -> QuerySet[ModelType]:
         """
-        Retorna el queryset base aislado por empresa.
-        Si se pasa company=None y el usuario no es superuser global, retorna queryset vacío.
+        Retorna el queryset base aislado por empresa (Fail-Closed).
+        Si company is None y no se pasa allow_all=True explícitamente, retorna queryset vacío.
         """
         base_qs = self.get_queryset(include_deleted=include_deleted)
         if company is not None:
             comp_id = self._extract_company_id(company)
+            if comp_id is None:
+                return base_qs.none()
             return base_qs.filter(company_id=comp_id)
-        return base_qs
+        if allow_all:
+            return base_qs
+        return base_qs.none()
 
     def get_for_company(
         self,
@@ -47,12 +52,14 @@ class TenantSelector(BaseSelector[ModelType], Generic[ModelType]):
         include_deleted: bool = False,
     ) -> QuerySet[ModelType]:
         """
-        Retorna todos los registros de una empresa específica.
+        Retorna todos los registros de una empresa específica (Fail-Closed).
         """
         comp_id = self._extract_company_id(company)
         target_qs = (
             qs if qs is not None else self.get_queryset(include_deleted=include_deleted)
         )
+        if comp_id is None:
+            return target_qs.none()
         return target_qs.filter(company_id=comp_id)
 
     def get_active_for_company(
@@ -73,9 +80,11 @@ class TenantSelector(BaseSelector[ModelType], Generic[ModelType]):
     ) -> Optional[ModelType]:
         """
         Busca un registro por su ID asegurando que pertenezca a la empresa dada.
-        Si el ID pertenece a otra empresa, retorna None (previene IDOR).
+        Si el ID pertenece a otra empresa o no hay empresa, retorna None (previene IDOR).
         """
         comp_id = self._extract_company_id(company)
+        if comp_id is None:
+            return None
         try:
             return self.get_tenant_queryset(
                 company=comp_id, include_deleted=include_deleted
@@ -92,4 +101,6 @@ class TenantSelector(BaseSelector[ModelType], Generic[ModelType]):
         Verifica existencia de un registro dentro del ámbito de una empresa.
         """
         comp_id = self._extract_company_id(company)
+        if comp_id is None:
+            return False
         return self.get_for_company(comp_id).filter(**kwargs).exists()

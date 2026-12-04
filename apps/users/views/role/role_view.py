@@ -1,6 +1,7 @@
 from django.core.exceptions import ValidationError
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import OrderingFilter, SearchFilter
 
 from apps.core.security import HasPermission
@@ -72,13 +73,62 @@ class RoleViewSet(BaseViewSet):
 
     def get_queryset(self):
         """
-        Retorna el queryset de roles.
-
-        Todas las consultas son delegadas al RoleSelector.
+        Retorna el queryset de roles aislado por empresa activa (incluyendo plantillas globales).
         """
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
+        if company_id is None:
+            if getattr(self.request.user, "is_superuser", False):
+                return Role.objects.all()
+            return Role.objects.none()
 
         return RoleSelector.get_roles(company_id=company_id)
+
+    def _get_role_for_read(self, request, pk, *, include_deleted: bool = False) -> Role:
+        company_id = self.get_company_id(request)
+        is_superuser = bool(getattr(request.user, "is_superuser", False))
+        if company_id is None and not is_superuser:
+            return RoleSelector.get_role_by_id(
+                pk,
+                include_deleted=include_deleted,
+                company_id=-1,
+                include_global=False,
+            )
+        return RoleSelector.get_role_by_id(
+            pk,
+            include_deleted=include_deleted,
+            company_id=company_id,
+            include_global=True,
+            allow_all=is_superuser and company_id is None,
+        )
+
+    def _get_role_for_mutation(self, request, pk, *, include_deleted: bool = False) -> Role:
+        company_id = self.get_company_id(request)
+        is_superuser = bool(getattr(request.user, "is_superuser", False))
+        if is_superuser:
+            return RoleSelector.get_role_by_id(
+                pk,
+                include_deleted=include_deleted,
+                company_id=company_id,
+                include_global=True,
+                allow_all=company_id is None,
+            )
+
+        if company_id is None:
+            raise PermissionDenied(
+                "Se requiere una empresa activa para administrar roles."
+            )
+
+        role = RoleSelector.get_role_by_id(
+            pk,
+            include_deleted=include_deleted,
+            company_id=company_id,
+            include_global=True,
+        )
+        if role.company_id is None:
+            raise PermissionDenied(
+                "No tiene permisos para modificar roles globales del sistema."
+            )
+        return role
 
     def get_serializer_class(self):
         """
@@ -130,7 +180,7 @@ class RoleViewSet(BaseViewSet):
         Obtiene el detalle de un rol.
         """
 
-        role = RoleSelector.get_role_by_id(kwargs["pk"])
+        role = self._get_role_for_read(request, kwargs["pk"])
 
         serializer = self.get_serializer(role)
 
@@ -150,9 +200,9 @@ class RoleViewSet(BaseViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        company_id = getattr(request, "company_id", None)
+        company_id = self.get_company_id(request)
 
-        if not company_id:
+        if not company_id and not getattr(request.user, "is_superuser", False):
             return self.error_response(
                 message="Se requiere una empresa activa para crear roles.",
                 code="COMPANY_REQUIRED",
@@ -161,7 +211,8 @@ class RoleViewSet(BaseViewSet):
 
         try:
             validated_data = serializer.validated_data.copy()
-            validated_data["company_id"] = company_id
+            if company_id is not None:
+                validated_data["company_id"] = company_id
             role = RoleService.create_role(validated_data)
 
             response_serializer = RoleDetailSerializer(role)
@@ -184,7 +235,7 @@ class RoleViewSet(BaseViewSet):
         Actualiza completamente un rol.
         """
 
-        role = RoleSelector.get_role_by_id(kwargs["pk"])
+        role = self._get_role_for_mutation(request, kwargs["pk"])
 
         serializer = self.get_serializer(
             role,
@@ -219,7 +270,7 @@ class RoleViewSet(BaseViewSet):
         Actualizar parcialmente un rol.
         """
 
-        role = RoleSelector.get_role_by_id(kwargs["pk"])
+        role = self._get_role_for_mutation(request, kwargs["pk"])
 
         serializer = self.get_serializer(
             role,
@@ -255,7 +306,7 @@ class RoleViewSet(BaseViewSet):
         Realiza el borrado logico de un rol.
         """
 
-        role = RoleSelector.get_role_by_id(kwargs["pk"])
+        role = self._get_role_for_mutation(request, kwargs["pk"])
 
         try:
             RoleService.deactivate_role(role)
@@ -283,10 +334,7 @@ class RoleViewSet(BaseViewSet):
         Restaura un rol previamente desactivado.
         """
 
-        role = RoleSelector.get_role_by_id(
-            pk,
-            include_deleted=True,
-        )
+        role = self._get_role_for_mutation(request, pk, include_deleted=True)
 
         try:
             RoleService.restore_role(role)

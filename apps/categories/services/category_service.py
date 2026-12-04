@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from apps.categories.models import Category
@@ -6,6 +7,7 @@ from apps.core.exceptions.custom_exceptions import (
     CategoryInactiveException,
 )
 from apps.core.services.base_service import BaseService
+from apps.core.tenant import ensure_belongs_to_company
 
 
 class CategoryService(BaseService[Category]):
@@ -26,6 +28,23 @@ class CategoryService(BaseService[Category]):
         Valida las reglas de negocio de una categoría.
         """
 
+        company_id = (
+            data.get("company_id")
+            if "company_id" in data
+            else (
+                getattr(data.get("company"), "pk", None)
+                if "company" in data
+                else getattr(instance, "company_id", None)
+            )
+        )
+        parent = data.get("parent") if "parent" in data else getattr(instance, "parent", None)
+        if parent is not None:
+            if instance is not None and parent.pk == instance.pk:
+                raise ValidationError(
+                    {"parent": "Una categoría no puede ser su propia categoría padre."}
+                )
+            ensure_belongs_to_company(parent, company_id, label="La categoría padre")
+
         category_name = data.get("name")
 
         if category_name:
@@ -35,6 +54,10 @@ class CategoryService(BaseService[Category]):
             query = category_mgr.filter(
                 name__iexact=category_name,
             )
+            if company_id is not None:
+                query = query.filter(company_id=company_id)
+            else:
+                query = query.filter(company__isnull=True)
 
             if instance is not None:
                 query = query.exclude(

@@ -152,22 +152,36 @@ class NotificationService(BaseService[Notification]):
 
         transaction.on_commit(_execute)
 
-    def mark_as_read(self, notification_id: int, user) -> Optional[Notification]:
+    def mark_as_read(
+        self,
+        notification_id: int,
+        user,
+        company_id: Optional[int] = None,
+    ) -> Optional[Notification]:
         """
         Marca como leída una notificación validando que pertenezca al usuario (IDOR protection).
         """
-        notif = self.selector.get_notification_for_user(notification_id, user)
+        notif = self.selector.get_notification_for_user(
+            notification_id, user, company_id=company_id
+        )
         if not notif:
             return None
 
         notif.mark_as_read(save=True)
         return notif
 
-    def mark_as_unread(self, notification_id: int, user) -> Optional[Notification]:
+    def mark_as_unread(
+        self,
+        notification_id: int,
+        user,
+        company_id: Optional[int] = None,
+    ) -> Optional[Notification]:
         """
         Marca como no leída una notificación validando que pertenezca al usuario.
         """
-        notif = self.selector.get_notification_for_user(notification_id, user)
+        notif = self.selector.get_notification_for_user(
+            notification_id, user, company_id=company_id
+        )
         if not notif:
             return None
 
@@ -194,11 +208,18 @@ class NotificationService(BaseService[Notification]):
             logger.warning("Error en mark_all_as_read: %s", e)
             return 0
 
-    def soft_delete_notification(self, notification_id: int, user) -> bool:
+    def soft_delete_notification(
+        self,
+        notification_id: int,
+        user,
+        company_id: Optional[int] = None,
+    ) -> bool:
         """
         Elimina lógicamente una notificación asegurando pertenencia al usuario.
         """
-        notif = self.selector.get_notification_for_user(notification_id, user)
+        notif = self.selector.get_notification_for_user(
+            notification_id, user, company_id=company_id
+        )
         if not notif:
             return False
 

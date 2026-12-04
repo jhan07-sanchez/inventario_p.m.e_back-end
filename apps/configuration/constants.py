@@ -3,13 +3,515 @@ from typing import Any, Dict
 
 class ParameterCategory:
     GENERAL = "GENERAL"
-    BILLING = "BILLING"
+    COMPANY = "COMPANY"
+    FISCAL = "FISCAL"
+    MONETARY = "MONETARY"
+    COMMERCIAL = "COMMERCIAL"
     INVENTORY = "INVENTORY"
+    PURCHASES = "PURCHASES"
+    SALES = "SALES"
+    INVOICE = "INVOICE"
+    BILLING = "BILLING"
+    PAYMENT = "PAYMENT"
+    NOTIFICATIONS = "NOTIFICATIONS"
     SECURITY = "SECURITY"
+    UI = "UI"
+    OPERATIONAL = "OPERATIONAL"
+
+    CHOICES = [
+        (GENERAL, "General"),
+        (COMPANY, "Información de Empresa"),
+        (FISCAL, "Parámetros Fiscales"),
+        (MONETARY, "Configuración Monetaria"),
+        (COMMERCIAL, "Políticas Comerciales"),
+        (INVENTORY, "Inventario y Stock"),
+        (PURCHASES, "Compras"),
+        (SALES, "Ventas"),
+        (INVOICE, "Facturación y Comprobantes"),
+        (PAYMENT, "Métodos de Pago"),
+        (NOTIFICATIONS, "Notificaciones y Alertas"),
+        (SECURITY, "Seguridad y Sesiones"),
+        (UI, "Interfaz y Apariencia"),
+        (OPERATIONAL, "Operaciones Generales"),
+    ]
 
 
+CATEGORY_METADATA: Dict[str, Dict[str, Any]] = {
+    ParameterCategory.GENERAL: {
+        "label": "General",
+        "icon": "fas fa-sliders-h",
+        "description": "Preferencias generales de formato y visualización del sistema.",
+        "order": 1,
+    },
+    ParameterCategory.COMPANY: {
+        "label": "Empresa",
+        "icon": "fas fa-building",
+        "description": "Datos comerciales, fiscales y de contacto de la organización.",
+        "order": 2,
+    },
+    ParameterCategory.FISCAL: {
+        "label": "Fiscal",
+        "icon": "fas fa-file-invoice-dollar",
+        "description": "Impuestos, regímenes tributarios y prefijos de comprobantes.",
+        "order": 3,
+    },
+    ParameterCategory.MONETARY: {
+        "label": "Moneda",
+        "icon": "fas fa-coins",
+        "description": "Moneda oficial, símbolos, decimales y políticas de redondeo.",
+        "order": 4,
+    },
+    ParameterCategory.COMMERCIAL: {
+        "label": "Comercial",
+        "icon": "fas fa-handshake",
+        "description": "Descuentos, líneas de crédito y políticas con clientes.",
+        "order": 5,
+    },
+    ParameterCategory.INVENTORY: {
+        "label": "Inventario",
+        "icon": "fas fa-boxes",
+        "description": "Validación de stock, alertas de mínimo y valorización.",
+        "order": 6,
+    },
+    ParameterCategory.PURCHASES: {
+        "label": "Compras",
+        "icon": "fas fa-shopping-basket",
+        "description": "Recepción de mercancía, órdenes y alertas de compra.",
+        "order": 7,
+    },
+    ParameterCategory.SALES: {
+        "label": "Ventas",
+        "icon": "fas fa-cash-register",
+        "description": "Punto de Venta (POS), caja y flujo comercial.",
+        "order": 8,
+    },
+    ParameterCategory.INVOICE: {
+        "label": "Facturación",
+        "icon": "fas fa-receipt",
+        "description": "Pie de página, notas legales, plantillas y desglose de IVA.",
+        "order": 9,
+    },
+    ParameterCategory.PAYMENT: {
+        "label": "Métodos de Pago",
+        "icon": "fas fa-credit-card",
+        "description": "Formas de pago permitidas y opciones mixtas.",
+        "order": 10,
+    },
+    ParameterCategory.NOTIFICATIONS: {
+        "label": "Notificaciones",
+        "icon": "fas fa-bell",
+        "description": "Alertas automáticas por correo electrónico para ventas y stock.",
+        "order": 11,
+    },
+    ParameterCategory.UI: {
+        "label": "Interfaz",
+        "icon": "fas fa-palette",
+        "description": "Personalización estética de colores y disposición de paneles.",
+        "order": 12,
+    },
+    ParameterCategory.SECURITY: {
+        "label": "Seguridad",
+        "icon": "fas fa-shield-alt",
+        "description": "Políticas de tiempo de expiración y longitud de contraseñas.",
+        "order": 13,
+    },
+}
+
+
+COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
+    # ── 1. FISCAL ──
+    "DEFAULT_TAX_RATE": {
+        "key": "DEFAULT_TAX_RATE",
+        "data_type": "DECIMAL",
+        "default": "0.19",
+        "label": "Tasa de Impuesto Principal (IVA)",
+        "description": "Porcentaje de impuesto estándar aplicado a productos y ventas (ej. 0.19 para 19%).",
+        "category": ParameterCategory.FISCAL,
+        "input_type": "number",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+    },
+    "TAX_NAME": {
+        "key": "TAX_NAME",
+        "data_type": "STRING",
+        "default": "IVA",
+        "label": "Nombre del Impuesto",
+        "description": "Etiqueta comercial o fiscal del impuesto reflejada en facturas y reportes.",
+        "category": ParameterCategory.FISCAL,
+        "input_type": "text",
+    },
+    "FISCAL_REGIME": {
+        "key": "FISCAL_REGIME",
+        "data_type": "STRING",
+        "default": "Responsable de IVA",
+        "label": "Régimen Fiscal",
+        "description": "Régimen de la empresa ante la autoridad tributaria (DIAN / SAT / SRI).",
+        "category": ParameterCategory.FISCAL,
+        "input_type": "select",
+        "options": [
+            "Responsable de IVA",
+            "No Responsable de IVA",
+            "Régimen Simple de Tributación (RST)",
+            "Gran Contribuyente",
+        ],
+    },
+    "INVOICE_PREFIX": {
+        "key": "INVOICE_PREFIX",
+        "data_type": "STRING",
+        "default": "FAC",
+        "label": "Prefijo de Facturación",
+        "description": "Prefijo alfanumérico predeterminado para la emisión de facturas.",
+        "category": ParameterCategory.FISCAL,
+        "input_type": "text",
+    },
+    "TAX_ENABLED": {
+        "key": "TAX_ENABLED",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Cobro de Impuestos Habilitado",
+        "description": "Determina si el cálculo de impuestos se aplica por defecto en las transacciones.",
+        "category": ParameterCategory.FISCAL,
+        "input_type": "switch",
+    },
+
+    # ── 2. MONETARY ──
+    "CURRENCY_CODE": {
+        "key": "CURRENCY_CODE",
+        "data_type": "STRING",
+        "default": "COP",
+        "label": "Código ISO de Moneda",
+        "description": "Código ISO 4217 de la divisa principal empleada en la contabilidad y ventas.",
+        "category": ParameterCategory.MONETARY,
+        "input_type": "select",
+        "options": ["COP", "USD", "EUR", "MXN", "PEN", "CLP", "ARS", "BRL"],
+    },
+    "CURRENCY_SYMBOL": {
+        "key": "CURRENCY_SYMBOL",
+        "data_type": "STRING",
+        "default": "$",
+        "label": "Símbolo de Moneda",
+        "description": "Símbolo tipográfico antepuesto o pospuesto a importes monetarios.",
+        "category": ParameterCategory.MONETARY,
+        "input_type": "text",
+    },
+    "DECIMAL_PLACES": {
+        "key": "DECIMAL_PLACES",
+        "data_type": "INTEGER",
+        "default": "2",
+        "label": "Decimales en Precios",
+        "description": "Cantidad de posiciones decimales permitidas para precios y cálculos.",
+        "category": ParameterCategory.MONETARY,
+        "input_type": "number",
+        "min": 0,
+        "max": 4,
+    },
+    "ROUNDING_MODE": {
+        "key": "ROUNDING_MODE",
+        "data_type": "STRING",
+        "default": "HALF_UP",
+        "label": "Modo de Redondeo Financiero",
+        "description": "Estrategia matemática para el redondeo de totales y desglose impositivo.",
+        "category": ParameterCategory.MONETARY,
+        "input_type": "select",
+        "options": ["HALF_UP", "HALF_EVEN", "FLOOR", "CEILING"],
+    },
+
+    # ── 3. OPERATIONAL & INVENTORY ──
+    "ALLOW_NEGATIVE_STOCK": {
+        "key": "ALLOW_NEGATIVE_STOCK",
+        "data_type": "BOOLEAN",
+        "default": "false",
+        "label": "Permitir Existencias Negativas",
+        "description": "Permite registrar salidas y ventas cuando las existencias en inventario lleguen a cero.",
+        "category": ParameterCategory.INVENTORY,
+        "input_type": "switch",
+    },
+    "DEFAULT_UNIT_OF_MEASURE": {
+        "key": "DEFAULT_UNIT_OF_MEASURE",
+        "data_type": "STRING",
+        "default": "UND",
+        "label": "Unidad de Medida por Defecto",
+        "description": "Unidad de medida estándar preseleccionada al crear productos nuevos.",
+        "category": ParameterCategory.INVENTORY,
+        "input_type": "text",
+    },
+    "MIN_STOCK_ALERT": {
+        "key": "MIN_STOCK_ALERT",
+        "data_type": "INTEGER",
+        "default": "5",
+        "label": "Umbral Alerta Stock Mínimo",
+        "description": "Cantidad mínima de unidades físicas a partir de la cual se genera advertencia.",
+        "category": ParameterCategory.INVENTORY,
+        "input_type": "number",
+        "min": 1,
+        "max": 1000,
+    },
+    "AUTO_GENERATE_SKU": {
+        "key": "AUTO_GENERATE_SKU",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Autogenerar Código SKU",
+        "description": "Genera códigos automáticos consecutivos cuando no se digite SKU en nuevos productos.",
+        "category": ParameterCategory.INVENTORY,
+        "input_type": "switch",
+    },
+    "REQUIRE_PRODUCT_CATEGORY": {
+        "key": "REQUIRE_PRODUCT_CATEGORY",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Exigir Categoría de Producto",
+        "description": "Obliga a clasificar cualquier artículo dentro de una categoría para guardarlo.",
+        "category": ParameterCategory.INVENTORY,
+        "input_type": "switch",
+    },
+    "STOCK_VALIDATION_ENABLED": {
+        "key": "STOCK_VALIDATION_ENABLED",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Validación Estricta de Stock",
+        "description": "Bloquea despachos comerciales si las existencias físicas no cubren el pedido.",
+        "category": ParameterCategory.INVENTORY,
+        "input_type": "switch",
+    },
+    "LOW_STOCK_ALERT_ENABLED": {
+        "key": "LOW_STOCK_ALERT_ENABLED",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Notificaciones de Existencias Bajas",
+        "description": "Emite alertas en la plataforma cada vez que un producto alcance su nivel crítico.",
+        "category": ParameterCategory.INVENTORY,
+        "input_type": "switch",
+    },
+    "DEFAULT_INVENTORY_METHOD": {
+        "key": "DEFAULT_INVENTORY_METHOD",
+        "data_type": "STRING",
+        "default": "PROMEDIO_PONDERADO",
+        "label": "Método de Valoración de Inventario",
+        "description": "Metodología para estimación de costos y balances de mercancía.",
+        "category": ParameterCategory.INVENTORY,
+        "input_type": "select",
+        "options": ["PROMEDIO_PONDERADO", "PEPS", "UEPS", "COSTO_ESTANDAR"],
+    },
+
+    # ── 4. COMMERCIAL & SALES ──
+    "DEFAULT_DISCOUNT": {
+        "key": "DEFAULT_DISCOUNT",
+        "data_type": "DECIMAL",
+        "default": "0.00",
+        "label": "Descuento Estándar (%)",
+        "description": "Porcentaje de descuento comercial aplicado por omisión en cotizaciones.",
+        "category": ParameterCategory.COMMERCIAL,
+        "input_type": "number",
+        "min": 0,
+        "max": 100,
+        "step": 0.5,
+    },
+    "MAX_DISCOUNT_PERCENTAGE": {
+        "key": "MAX_DISCOUNT_PERCENTAGE",
+        "data_type": "DECIMAL",
+        "default": "30.00",
+        "label": "Descuento Máximo Autorizado (%)",
+        "description": "Tope máximo de descuento que los vendedores pueden aplicar sin autorización superior.",
+        "category": ParameterCategory.COMMERCIAL,
+        "input_type": "number",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+    },
+    "ALLOW_CUSTOMER_CREDIT": {
+        "key": "ALLOW_CUSTOMER_CREDIT",
+        "data_type": "BOOLEAN",
+        "default": "false",
+        "label": "Habilitar Ventas a Crédito",
+        "description": "Permite registrar ventas a plazos pendientes de pago para clientes autorizados.",
+        "category": ParameterCategory.COMMERCIAL,
+        "input_type": "switch",
+    },
+    "REQUIRE_CUSTOMER_ON_SALE": {
+        "key": "REQUIRE_CUSTOMER_ON_SALE",
+        "data_type": "BOOLEAN",
+        "default": "false",
+        "label": "Exigir Cliente en Venta",
+        "description": "Exige seleccionar un cliente específico, bloqueando ventas anónimas o al consumidor final.",
+        "category": ParameterCategory.COMMERCIAL,
+        "input_type": "switch",
+    },
+
+    # ── 5. PAYMENT METHODS ──
+    "PAYMENT_METHODS": {
+        "key": "PAYMENT_METHODS",
+        "data_type": "STRING",
+        "default": "EFECTIVO,TARJETA,TRANSFERENCIA",
+        "label": "Métodos de Pago Activos",
+        "description": "Canales de recaudo autorizados en la empresa (separados por coma).",
+        "category": ParameterCategory.PAYMENT,
+        "input_type": "text",
+    },
+    "DEFAULT_PAYMENT_METHOD": {
+        "key": "DEFAULT_PAYMENT_METHOD",
+        "data_type": "STRING",
+        "default": "EFECTIVO",
+        "label": "Método de Pago Predeterminado",
+        "description": "Forma de pago seleccionada por defecto al abrir la caja o POS.",
+        "category": ParameterCategory.PAYMENT,
+        "input_type": "select",
+        "options": ["EFECTIVO", "TARJETA", "TRANSFERENCIA", "CREDITO", "OTRO"],
+    },
+    "ALLOW_MULTIPLE_PAYMENT_METHODS": {
+        "key": "ALLOW_MULTIPLE_PAYMENT_METHODS",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Permitir Pagos Mixtos / Divididos",
+        "description": "Permite liquidar una venta o factura combinando varios medios de pago simultáneos.",
+        "category": ParameterCategory.PAYMENT,
+        "input_type": "switch",
+    },
+
+    # ── 6. INVOICING ──
+    "INVOICE_FOOTER": {
+        "key": "INVOICE_FOOTER",
+        "data_type": "STRING",
+        "default": "Gracias por su compra. Conserve este comprobante para cualquier reclamo o garantía.",
+        "label": "Pie de Página de Facturas",
+        "description": "Texto comercial o de agradecimiento impreso al final del comprobante.",
+        "category": ParameterCategory.INVOICE,
+        "input_type": "textarea",
+    },
+    "INVOICE_NOTES": {
+        "key": "INVOICE_NOTES",
+        "data_type": "STRING",
+        "default": "Régimen común. Resolución DIAN número 18764000001 vigente.",
+        "label": "Notas Legales y Resoluciones",
+        "description": "Cláusulas legales, resoluciones tributarias o condiciones de contratación.",
+        "category": ParameterCategory.INVOICE,
+        "input_type": "textarea",
+    },
+    "INVOICE_TEMPLATE_DEFAULT": {
+        "key": "INVOICE_TEMPLATE_DEFAULT",
+        "data_type": "STRING",
+        "default": "STANDARD",
+        "label": "Plantilla de Impresión Predeterminada",
+        "description": "Diseño gráfico estándar utilizado al exportar o imprimir facturas en PDF.",
+        "category": ParameterCategory.INVOICE,
+        "input_type": "select",
+        "options": ["STANDARD", "TICKET_POS", "COMPACT", "MODERN"],
+    },
+    "SHOW_TAX_BREAKDOWN": {
+        "key": "SHOW_TAX_BREAKDOWN",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Desglosar Discriminación de IVA",
+        "description": "Muestra detalladamente la base imponible y el valor discriminado por tarifa de IVA.",
+        "category": ParameterCategory.INVOICE,
+        "input_type": "switch",
+    },
+
+    # ── 7. NOTIFICATIONS ──
+    "EMAIL_ALERTS_ENABLED": {
+        "key": "EMAIL_ALERTS_ENABLED",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Alertas por Correo Electrónico",
+        "description": "Habilita el envío de notificaciones automáticas por email para eventos del negocio.",
+        "category": ParameterCategory.NOTIFICATIONS,
+        "input_type": "switch",
+    },
+    "LOW_STOCK_ALERT_EMAILS": {
+        "key": "LOW_STOCK_ALERT_EMAILS",
+        "data_type": "STRING",
+        "default": "",
+        "label": "Destinatarios para Alertas de Stock",
+        "description": "Correos electrónicos adicionales receptores de alertas de existencias bajas (separados por coma).",
+        "category": ParameterCategory.NOTIFICATIONS,
+        "input_type": "text",
+    },
+    "SALE_NOTIFICATION_ENABLED": {
+        "key": "SALE_NOTIFICATION_ENABLED",
+        "data_type": "BOOLEAN",
+        "default": "false",
+        "label": "Notificar Ventas Mayores",
+        "description": "Envía un correo resumen al administrador ante ventas de montos relevantes.",
+        "category": ParameterCategory.NOTIFICATIONS,
+        "input_type": "switch",
+    },
+    "PURCHASE_NOTIFICATION_ENABLED": {
+        "key": "PURCHASE_NOTIFICATION_ENABLED",
+        "data_type": "BOOLEAN",
+        "default": "false",
+        "label": "Notificar Órdenes de Compra",
+        "description": "Informa por correo cuando se aprueben recepciones de órdenes de compra de proveedores.",
+        "category": ParameterCategory.NOTIFICATIONS,
+        "input_type": "switch",
+    },
+
+    # ── 8. SECURITY & SESSIONS ──
+    "SESSION_TIMEOUT_MINUTES": {
+        "key": "SESSION_TIMEOUT_MINUTES",
+        "data_type": "INTEGER",
+        "default": "60",
+        "label": "Tiempo Expiración de Sesión (Minutos)",
+        "description": "Minutos continuos de inactividad antes de invalidar la sesión del usuario en la empresa.",
+        "category": ParameterCategory.SECURITY,
+        "input_type": "number",
+        "min": 15,
+        "max": 480,
+    },
+    "PASSWORD_MIN_LENGTH": {
+        "key": "PASSWORD_MIN_LENGTH",
+        "data_type": "INTEGER",
+        "default": "8",
+        "label": "Longitud Mínima de Contraseña",
+        "description": "Cantidad mínima de caracteres exigida en contraseñas para colaboradores de la empresa.",
+        "category": ParameterCategory.SECURITY,
+        "input_type": "number",
+        "min": 8,
+        "max": 32,
+    },
+
+    # ── 9. UI & PREFERENCES ──
+    "PRIMARY_COLOR": {
+        "key": "PRIMARY_COLOR",
+        "data_type": "STRING",
+        "default": "#2563EB",
+        "label": "Color Primario de la Marca",
+        "description": "Tono hexadecimal corporativo para encabezados, botones activos y acentos.",
+        "category": ParameterCategory.UI,
+        "input_type": "color",
+    },
+    "SECONDARY_COLOR": {
+        "key": "SECONDARY_COLOR",
+        "data_type": "STRING",
+        "default": "#64748B",
+        "label": "Color Secundario / Auxiliar",
+        "description": "Tono complementario para bordes, textos secundarios e insignias neutras.",
+        "category": ParameterCategory.UI,
+        "input_type": "color",
+    },
+    "SIDEBAR_COLLAPSED": {
+        "key": "SIDEBAR_COLLAPSED",
+        "data_type": "BOOLEAN",
+        "default": "false",
+        "label": "Menú Lateral Minimizado",
+        "description": "Inicia la barra de navegación comprimida para aprovechar mayor área en pantallas pequeñas.",
+        "category": ParameterCategory.UI,
+        "input_type": "switch",
+    },
+    "DASHBOARD_LAYOUT": {
+        "key": "DASHBOARD_LAYOUT",
+        "data_type": "STRING",
+        "default": "STANDARD",
+        "label": "Diseño de Panel de Control",
+        "description": "Esquema visual para disposición de métricas y gráficos en el inicio.",
+        "category": ParameterCategory.UI,
+        "input_type": "select",
+        "options": ["STANDARD", "COMPACT", "OPERATIONAL"],
+    },
+}
+
+# Catálogo original conservado para compatibilidad plena con GlobalParameterService
 SYSTEM_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
-    # --- Facturación y Finanzas ---
+    # Facturación y Finanzas
     "DEFAULT_TAX_RATE": {
         "key": "DEFAULT_TAX_RATE",
         "data_type": "DECIMAL",
@@ -52,7 +554,7 @@ SYSTEM_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "description": "Generación consecutiva automática de números de factura.",
         "category": ParameterCategory.BILLING,
     },
-    # --- Inventario ---
+    # Inventario
     "ALLOW_NEGATIVE_STOCK": {
         "key": "ALLOW_NEGATIVE_STOCK",
         "data_type": "BOOLEAN",
@@ -81,7 +583,7 @@ SYSTEM_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "description": "Cantidad por defecto para alertar existencias bajas.",
         "category": ParameterCategory.INVENTORY,
     },
-    # --- Seguridad y Sesiones ---
+    # Seguridad y Sesiones
     "SECURITY_PASSWORD_MIN_LENGTH": {
         "key": "SECURITY_PASSWORD_MIN_LENGTH",
         "data_type": "INTEGER",
@@ -110,7 +612,7 @@ SYSTEM_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "description": "Tiempo de inactividad antes de expirar la sesión administrativa.",
         "category": ParameterCategory.SECURITY,
     },
-    # --- Preferencias Generales ---
+    # Preferencias Generales
     "SYSTEM_DATE_FORMAT": {
         "key": "SYSTEM_DATE_FORMAT",
         "data_type": "STRING",

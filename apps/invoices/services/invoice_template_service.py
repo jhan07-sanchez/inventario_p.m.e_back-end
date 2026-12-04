@@ -239,20 +239,31 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
 
     @staticmethod
     def _invalidate_cache(doc_type: str, company_id: int | None = None) -> None:
-        cache.delete(f"invoice_default_template_{doc_type}")
         if company_id:
             cache.delete(f"invoice_default_template_{company_id}_{doc_type}")
+        else:
+            cache.delete(f"invoice_default_template_{doc_type}")
+
+    @staticmethod
+    def _scope_default_qs(document_type: str, company_id: int | None):
+        qs = InvoiceTemplate.objects.filter(
+            document_type=document_type,
+            is_default=True,
+        )
+        if company_id is not None:
+            return qs.filter(company_id=company_id)
+        return qs.filter(company__isnull=True)
 
     @staticmethod
     @transaction.atomic
     def set_default(template: InvoiceTemplate) -> InvoiceTemplate:
         """
-        Establece la plantilla indicada como la predeterminada para su tipo de documento,
-        desactivando cualquier otra plantilla por defecto existente del mismo tipo.
+        Establece la plantilla indicada como la predeterminada para su tipo de documento
+        dentro de su misma empresa, desactivando cualquier otra plantilla por defecto.
         """
-        InvoiceTemplate.objects.filter(
-            document_type=template.document_type,
-            is_default=True,
+        template = InvoiceTemplate.objects.select_for_update().get(pk=template.pk)
+        InvoiceTemplateService._scope_default_qs(
+            template.document_type, getattr(template, "company_id", None)
         ).exclude(pk=template.pk).update(is_default=False)
 
         template.is_default = True
@@ -265,7 +276,13 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
 
     @staticmethod
     @transaction.atomic
-    def create_template(dto: InvoiceTemplateCreateDTO) -> InvoiceTemplate:
+    def create_template(
+        dto: InvoiceTemplateCreateDTO,
+        company_id: int | None = None,
+    ) -> InvoiceTemplate:
+        effective_company_id = (
+            company_id if company_id is not None else getattr(dto, "company_id", None)
+        )
         # Validar seguridad y variables
         InvoiceTemplateService.validate_content_security(dto.header_content)
         InvoiceTemplateService.validate_content_security(dto.body_content)
@@ -273,13 +290,14 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
         InvoiceTemplateService.validate_placeholders(
             dto.header_content, dto.body_content, dto.footer_content
         )
-        # Si se marca como default, desactivar otros default para ese tipo
+        # Si se marca como default, desactivar otros default solo dentro de la misma empresa
         if dto.is_default:
-            InvoiceTemplate.objects.filter(
-                document_type=dto.document_type, is_default=True
+            InvoiceTemplateService._scope_default_qs(
+                dto.document_type, effective_company_id
             ).update(is_default=False)
 
         template = InvoiceTemplate.objects.create(
+            company_id=effective_company_id,
             name=dto.name,
             document_type=dto.document_type,
             header_content=dto.header_content,
@@ -298,6 +316,7 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
     def update_template(
         template: InvoiceTemplate, dto: InvoiceTemplateUpdateDTO
     ) -> InvoiceTemplate:
+        template = InvoiceTemplate.objects.select_for_update().get(pk=template.pk)
         header_to_check = (
             dto.header_content
             if dto.header_content is not None
@@ -334,8 +353,8 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
 
         if dto.is_default is not None:
             if dto.is_default and not template.is_default:
-                InvoiceTemplate.objects.filter(
-                    document_type=template.document_type, is_default=True
+                InvoiceTemplateService._scope_default_qs(
+                    template.document_type, getattr(template, "company_id", None)
                 ).exclude(pk=template.pk).update(is_default=False)
             template.is_default = dto.is_default
 
@@ -358,6 +377,7 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
     @staticmethod
     @transaction.atomic
     def deactivate_template(template: InvoiceTemplate) -> None:
+        template = InvoiceTemplate.objects.select_for_update().get(pk=template.pk)
         if not template.is_active:
             raise ValidationError("La plantilla ya se encuentra inactiva.")
 
@@ -372,7 +392,7 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
         """
         Restaura una plantilla de factura previamente desactivada.
         """
-
+        template = InvoiceTemplate.all_objects.select_for_update().get(pk=template.pk)
         if template.is_active:
             return template
 

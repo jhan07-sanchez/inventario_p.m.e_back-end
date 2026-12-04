@@ -7,6 +7,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from apps.categories.models import Category
+from apps.company_info.models import CompanyInfo
 from apps.invoices.dto.invoice_dto import InvoiceCreateDTO, InvoiceItemCreateDTO
 from apps.invoices.models import Invoice, InvoiceTemplate
 from apps.invoices.selectors.invoice_selector import InvoiceSelector
@@ -15,13 +16,19 @@ from apps.invoices.services.invoice_service import InvoiceService
 from apps.invoices.services.invoice_template_service import InvoiceTemplateService
 from apps.products.models import Product
 from apps.sales.models import Sale
-from apps.users.models import Role, User, UserRole
+from apps.subscriptions.models import Plan
+from apps.subscriptions.services.subscription_service import SubscriptionService
+from apps.users.models import CompanyMembership, Role, User, UserRole
 
 
 class InvoiceTests(TestCase):
     def setUp(self):
         cache.clear()
         self.client = APIClient()
+        self.company = CompanyInfo.objects.create(
+            business_name="Facturación Test S.A.S.",
+            tax_id="900111005-1",
+        )
         self.user = User.objects.create_user(
             username="invoice_admin",
             password="adminpassword123",
@@ -38,6 +45,28 @@ class InvoiceTests(TestCase):
             },
         )
         UserRole.objects.create(user=self.user, role=self.role)
+        CompanyMembership.objects.create(
+            user=self.user,
+            company=self.company,
+            role=self.role,
+            is_owner=True,
+            is_active=True,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
+        self.plan = Plan.objects.create(
+            code="INV_FULL",
+            name="Plan Facturación",
+            price=Decimal("0.00"),
+            billing_cycle=Plan.BillingCycle.MONTHLY,
+            max_users=10,
+            max_products=1000,
+            max_invoices_per_month=1000,
+            enabled_modules=["invoices", "sales", "purchases", "products", "categories"],
+            is_active=True,
+        )
+        SubscriptionService.assign_or_renew_plan(
+            self.company, self.plan, duration_days=365
+        )
 
         login_res = self.client.post(
             reverse("auth-login"),
@@ -46,8 +75,11 @@ class InvoiceTests(TestCase):
         token = login_res.data["data"]["access_token"]
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
-        self.category = Category.objects.create(name="Papelería", is_active=True)
+        self.category = Category.objects.create(
+            company=self.company, name="Papelería", is_active=True
+        )
         self.product1 = Product.objects.create(
+            company=self.company,
             code="PAP-001",
             name="Cuaderno 100 Hojas",
             category=self.category,
@@ -55,6 +87,7 @@ class InvoiceTests(TestCase):
             sale_price=Decimal("4.00"),
         )
         self.product2 = Product.objects.create(
+            company=self.company,
             code="PAP-002",
             name="Bolígrafo Negro",
             category=self.category,
@@ -63,6 +96,7 @@ class InvoiceTests(TestCase):
         )
 
         self.sale = Sale.objects.create(
+            company=self.company,
             sale_number="VEN-00001",
             user=self.user,
             subtotal=Decimal("5.20"),

@@ -1,4 +1,4 @@
-from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from apps.core.exceptions.custom_exceptions import (
@@ -6,6 +6,7 @@ from apps.core.exceptions.custom_exceptions import (
     UserInactiveException,
     UserRoleAlreadyExistsException,
 )
+from apps.core.security.services.permission_service import PermissionService
 from apps.core.services.base_service import BaseService
 from apps.users.models import UserRole
 
@@ -20,6 +21,7 @@ class UserRoleService(BaseService[UserRole]):
         super().__init__(UserRole)
 
     def validate(self, data: dict, instance=None) -> dict:
+        company_id = data.pop("company_id", None)
         user = data.get("user")
         role = data.get("role")
 
@@ -32,6 +34,20 @@ class UserRoleService(BaseService[UserRole]):
         target_user = user if user else (instance.user if instance else None)
         if target_user and not target_user.is_active:
             raise UserInactiveException()
+
+        if company_id is not None:
+            if target_role and target_role.company_id not in (None, company_id):
+                raise ValidationError(
+                    {"role": "El rol no pertenece a la empresa activa."}
+                )
+            if target_user and not target_user.memberships.filter(
+                company_id=company_id,
+                is_active=True,
+                status="ACTIVE",
+            ).exists():
+                raise ValidationError(
+                    {"user": "El usuario no pertenece a la empresa activa."}
+                )
 
         if instance is None:
             if user and role:
@@ -84,13 +100,26 @@ class UserRoleService(BaseService[UserRole]):
         return instance
 
     @staticmethod
+    def _invalidate_permissions(user_role: UserRole) -> None:
+        PermissionService.invalidate_user_cache(
+            user_id=user_role.user_id,
+            company_id=getattr(user_role.role, "company_id", None),
+        )
+
+    @staticmethod
     @transaction.atomic
-    def create_user_role(validated_data: dict) -> UserRole:
+    def create_user_role(
+        validated_data: dict,
+        company_id: int | None = None,
+    ) -> UserRole:
         """
         Asigna un rol a un usuario.
         """
-        user_role = UserRoleService().create(**validated_data)
-        cache.delete(f"user_permissions_{user_role.user_id}")
+        payload = dict(validated_data)
+        if company_id is not None:
+            payload["company_id"] = company_id
+        user_role = UserRoleService().create(**payload)
+        UserRoleService._invalidate_permissions(user_role)
         return user_role
 
     @staticmethod
@@ -98,12 +127,16 @@ class UserRoleService(BaseService[UserRole]):
     def update_user_role(
         user_role: UserRole,
         validated_data: dict,
+        company_id: int | None = None,
     ) -> UserRole:
         """
         Actualiza una asignación de rol.
         """
-        user_role = UserRoleService().update(user_role, **validated_data)
-        cache.delete(f"user_permissions_{user_role.user_id}")
+        payload = dict(validated_data)
+        if company_id is not None:
+            payload["company_id"] = company_id
+        user_role = UserRoleService().update(user_role, **payload)
+        UserRoleService._invalidate_permissions(user_role)
         return user_role
 
     @staticmethod
@@ -115,7 +148,7 @@ class UserRoleService(BaseService[UserRole]):
         Desactiva una asignación.
         """
         UserRoleService().delete(user_role)
-        cache.delete(f"user_permissions_{user_role.user_id}")
+        UserRoleService._invalidate_permissions(user_role)
         return user_role
 
     @staticmethod
@@ -127,5 +160,5 @@ class UserRoleService(BaseService[UserRole]):
         Restaura una asignación.
         """
         user_role.restore()
-        cache.delete(f"user_permissions_{user_role.user_id}")
+        UserRoleService._invalidate_permissions(user_role)
         return user_role

@@ -53,9 +53,7 @@ class FinancialMovementViewSet(BaseViewSet):
         return [permission() for permission in classes]
 
     def get_queryset(self):
-        company_id = getattr(
-            self.request, "company_id", None
-        ) or self.request.query_params.get("company_id")
+        company_id = self.get_company_id(self.request)
         account_id = self.request.query_params.get("account_id")
         movement_type = self.request.query_params.get("movement_type")
         category_id = self.request.query_params.get("category_id")
@@ -63,11 +61,17 @@ class FinancialMovementViewSet(BaseViewSet):
         start_date = self.request.query_params.get("start_date")
         end_date = self.request.query_params.get("end_date")
 
+        def _parse_int(val):
+            try:
+                return int(val) if val is not None else None
+            except (TypeError, ValueError):
+                return -1
+
         qs = FinancialMovementSelector.get_movements(
             company_id=int(company_id) if company_id else None,
-            account_id=int(account_id) if account_id else None,
+            account_id=_parse_int(account_id),
             movement_type=movement_type,
-            category_id=int(category_id) if category_id else None,
+            category_id=_parse_int(category_id),
             status=status_param,
             start_date=start_date,
             end_date=end_date,
@@ -110,48 +114,66 @@ class FinancialMovementViewSet(BaseViewSet):
 
     @finance_movement_create_schema
     def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        def _execute():
+            company_id = self.get_company_id(request)
+            if company_id is None and not getattr(request.user, "is_superuser", False):
+                return self.error_response(
+                    message="Se requiere una empresa activa para registrar movimientos financieros.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
 
-        try:
-            movement = FinancialMovementService.record_movement(
-                serializer.to_dto(),
-                user=request.user,
-                company_id=getattr(request, "company_id", None),
-            )
-            output = FinancialMovementListSerializer(movement).data
-            return self.success_response(
-                message="Movimiento financiero registrado correctamente.",
-                code="FINANCIAL_MOVEMENT_RECORDED",
-                data=output,
-                status_code=status.HTTP_201_CREATED,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(
-                e, message="Error al registrar movimiento financiero."
-            )
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            try:
+                movement = FinancialMovementService.record_movement(
+                    serializer.to_dto(),
+                    user=request.user,
+                    company_id=company_id,
+                )
+                output = FinancialMovementListSerializer(movement).data
+                return self.success_response(
+                    message="Movimiento financiero registrado correctamente.",
+                    code="FINANCIAL_MOVEMENT_RECORDED",
+                    data=output,
+                    status_code=status.HTTP_201_CREATED,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(
+                    e, message="Error al registrar movimiento financiero."
+                )
+
+        return self.run_idempotent(request, "finance.movement.create", _execute)
 
     @finance_movement_reverse_schema
     @action(detail=True, methods=["post"], url_path="reverse")
     def reverse(self, request, pk=None):
         movement = self.get_object()
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
 
-        try:
-            counter = FinancialMovementService.reverse_movement(
-                movement_id=movement.pk,
-                reason=serializer.validated_data["reason"],
-                user=request.user,
-            )
-            output = FinancialMovementListSerializer(counter).data
-            return self.success_response(
-                message="Movimiento financiero reversado exitosamente.",
-                code="FINANCIAL_MOVEMENT_REVERSED",
-                data=output,
-                status_code=status.HTTP_200_OK,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(
-                e, message="Error al reversar movimiento financiero."
-            )
+        def _execute():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            try:
+                counter = FinancialMovementService.reverse_movement(
+                    movement_id=movement.pk,
+                    reason=serializer.validated_data["reason"],
+                    user=request.user,
+                    company_id=self.get_company_id(request),
+                )
+                output = FinancialMovementListSerializer(counter).data
+                return self.success_response(
+                    message="Movimiento financiero reversado exitosamente.",
+                    code="FINANCIAL_MOVEMENT_REVERSED",
+                    data=output,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(
+                    e, message="Error al reversar movimiento financiero."
+                )
+
+        return self.run_idempotent(
+            request, f"finance.movement.reverse.{movement.pk}", _execute
+        )

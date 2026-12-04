@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.enums import PaymentMethod
 from apps.core.models.active_model import ActiveModel
@@ -140,6 +141,8 @@ class FinancialMovement(ActiveModel):
         related_name="financial_movements",
         verbose_name="Usuario Responsable",
     )
+
+    history = HistoricalRecords()
 
     notes = models.TextField(
         blank=True,

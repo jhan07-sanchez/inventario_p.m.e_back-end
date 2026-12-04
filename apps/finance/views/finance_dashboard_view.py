@@ -19,10 +19,13 @@ class FinanceDashboardView(BaseResponseMixin, APIView):
     @finance_dashboard_schema
     def get(self, request, *args, **kwargs):
         company_id = self.get_company_id(request)
-        if not company_id and hasattr(request.user, "memberships"):
-            active_m = request.user.memberships.filter(is_active=True).first()
-            if active_m:
-                company_id = active_m.company_id
+        is_superuser = bool(getattr(request.user, "is_superuser", False))
+        if not company_id and not is_superuser:
+            return self.error_response(
+                message="Se requiere un contexto de empresa activa para consultar el dashboard financiero.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
 
         period = request.query_params.get("period")
         start_date = request.query_params.get("start_date")

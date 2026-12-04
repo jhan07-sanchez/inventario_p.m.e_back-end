@@ -8,6 +8,7 @@ from decimal import Decimal
 import json
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
@@ -31,6 +32,7 @@ User = get_user_model()
 
 class SubscriptionLifecycleTestCase(TestCase):
     def setUp(self):
+        cache.clear()
         self.user = User.objects.create_user(
             username="test_owner@pme.com",
             email="test_owner@pme.com",

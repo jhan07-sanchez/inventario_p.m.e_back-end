@@ -3,6 +3,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from apps.core.security.services import SecurityService
+from apps.core.tenant import resolve_authorized_company_id
 from apps.core.utils.api_response import ApiResponse
 from apps.users.docs.security_docs import (
     dashboard_schema,
@@ -31,7 +32,7 @@ class SecurityContextView(APIView):
     def get(self, request):
         """Retorna roles, permisos, acciones efectivas y empresas del usuario."""
 
-        company_id = getattr(request, "company_id", None)
+        company_id = resolve_authorized_company_id(request)
         context_result = SecurityService.get_authorization_context(
             request.user, company_id=company_id
         )
@@ -54,7 +55,7 @@ class SecurityNavigationView(APIView):
     def get(self, request):
         """Retorna únicamente el árbol de navegación."""
 
-        company_id = getattr(request, "company_id", None)
+        company_id = resolve_authorized_company_id(request)
         navigation = SecurityService.get_navigation(request.user, company_id=company_id)
 
         serializer = NavigationResponseSerializer({"navigation": navigation})
@@ -76,7 +77,7 @@ class SecurityDashboardView(APIView):
     def get(self, request):
         """Retorna únicamente la configuración de widgets del dashboard."""
 
-        company_id = getattr(request, "company_id", None)
+        company_id = resolve_authorized_company_id(request)
         dashboard = SecurityService.get_dashboard(request.user, company_id=company_id)
         serializer = DashboardResponseSerializer(dashboard)
 

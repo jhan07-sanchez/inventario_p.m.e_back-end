@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -7,6 +8,7 @@ from apps.users.models import Role, User, UserRole
 
 class SystemHistoryViewSetTests(APITestCase):
     def setUp(self):
+        cache.clear()
         # Create test user with permissions
         self.user = User.objects.create_user(
             username="history_admin",

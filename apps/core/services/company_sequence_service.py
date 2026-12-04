@@ -2,7 +2,7 @@ import re
 from typing import Tuple
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from apps.core.models.company_sequence import CompanySequence
 
@@ -45,20 +45,28 @@ class CompanySequenceService:
         )
 
         if not sequence:
-            # Inicializar contador respetando consecutivos históricos existentes
+            # Inicializar contador respetando consecutivos históricos existentes.
+            # Savepoint para manejar carrera si dos hilos intentan crear la secuencia simultáneamente en PostgreSQL.
             initial_count = cls._calculate_initial_seed(
                 company_id, document_type, prefix
             )
-
-            sequence, _ = CompanySequence.objects.select_for_update().get_or_create(
-                company_id=company_id,
-                document_type=document_type,
-                defaults={
-                    "prefix": prefix,
-                    "current_number": initial_count,
-                    "padding": padding,
-                },
-            )
+            try:
+                with transaction.atomic():
+                    sequence, _ = (
+                        CompanySequence.objects.select_for_update().get_or_create(
+                            company_id=company_id,
+                            document_type=document_type,
+                            defaults={
+                                "prefix": prefix,
+                                "current_number": initial_count,
+                                "padding": padding,
+                            },
+                        )
+                    )
+            except IntegrityError:
+                sequence = CompanySequence.objects.select_for_update().get(
+                    company_id=company_id, document_type=document_type
+                )
 
         # 2. Incrementar número de forma atómica
         sequence.current_number += 1

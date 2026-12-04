@@ -1,4 +1,5 @@
 import logging
+import re
 
 from django.http import JsonResponse
 
@@ -35,11 +36,19 @@ class SubscriptionMiddleware:
         "/api/v1/security",
         "/api/v1/saas-admin",
         "/api/v1/notifications",
+        "/api/v1/schema",
+        "/api/v1/docs",
+        "/api/v1/redoc",
         "/health",
         "/admin",
         "/api/schema",
         "/api/docs",
         "/api/redoc",
+    )
+
+    EXEMPT_PATTERNS = (
+        re.compile(r"^/api/v1/versions/(\d+/read|mark-all-read)/?$"),
+        re.compile(r"^/api/v1/company-info/my-companies/?$"),
     )
 
     ALLOWLISTED_UNMAPPED_PATHS = (
@@ -48,6 +57,7 @@ class SubscriptionMiddleware:
         "/api/v1/user-roles",
         "/api/v1/company-info",
         "/api/v1/parameters",
+        "/api/v1/company-parameters",
         "/api/v1/audits",
         "/api/v1/versions",
         "/api/v1/configuration",
@@ -90,8 +100,10 @@ class SubscriptionMiddleware:
     def __call__(self, request):
         path = request.path_info
 
-        # 1. Si la ruta está en la lista de prefijos exentos, permitir acceso inmediato
-        if any(self._matches(path, prefix) for prefix in self.EXEMPT_PREFIXES):
+        # 1. Si la ruta está en la lista de prefijos/patrones exentos, permitir acceso inmediato
+        if any(self._matches(path, prefix) for prefix in self.EXEMPT_PREFIXES) or any(
+            pattern.match(path) for pattern in self.EXEMPT_PATTERNS
+        ):
             return self.get_response(request)
 
         # 2. Identificar si la ruta corresponde a un módulo comercial mapeado
@@ -171,7 +183,26 @@ class SubscriptionMiddleware:
             if request.method not in self.SAFE_METHODS:
                 subscription = SubscriptionSelector.get_current_subscription(company)
                 contact_whatsapp, contact_email = SubscriptionContactService.get_channels(company)
-                
+
+                # CASO 0: Empresa suspendida o cancelada administrativamente
+                if getattr(company, "status", None) in ("SUSPENDED", "CANCELLED"):
+                    return JsonResponse(
+                        {
+                            "success": False,
+                            "code": ErrorCodes.SUBSCRIPTION_EXPIRED_OR_SUSPENDED,
+                            "error_code": ErrorCodes.SUBSCRIPTION_EXPIRED_OR_SUSPENDED,
+                            "message": "La cuenta de su empresa se encuentra suspendida o cancelada.",
+                            "data": {
+                                "status": company.status,
+                                "is_read_only": True,
+                                "can_write": False,
+                                "contact_whatsapp": contact_whatsapp,
+                                "contact_email": contact_email,
+                            },
+                        },
+                        status=403,
+                    )
+
                 # CASO 1: Empresa sin suscripción asociada
                 if not subscription:
                     return JsonResponse(

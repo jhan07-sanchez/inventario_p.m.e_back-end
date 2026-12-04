@@ -90,20 +90,22 @@ class CashSessionSelector(BaseSelector[CashSession]):
         )
 
     @staticmethod
-    def get_last_closed_session(cash_register_id: int) -> CashSession | None:
+    def get_last_closed_session(
+        cash_register_id: int,
+        company_id: int | None = None,
+    ) -> CashSession | None:
         """
         Retorna la última sesión cerrada para una caja registradora específica,
-        permitiendo el arrastre de saldo (carry-over).
+        respetando estrictamente el aislamiento multiempresa.
         """
-        return (
-            CashSession.objects.filter(
-                cash_register_id=cash_register_id,
-                status=CashSession.SessionStatus.CLOSED,
-                is_active=True,
-            )
-            .order_by("-end_time")
-            .first()
+        qs = CashSession.objects.filter(
+            cash_register_id=cash_register_id,
+            status=CashSession.SessionStatus.CLOSED,
+            is_active=True,
         )
+        if company_id is not None:
+            qs = qs.filter(company_id=company_id)
+        return qs.order_by("-end_time").first()
 
     @staticmethod
     def get_session_audit_summary(session_id: int) -> dict:
@@ -217,9 +219,12 @@ class CashSessionSelector(BaseSelector[CashSession]):
         }
 
     @staticmethod
-    def get_financial_summary() -> dict:
+    def get_financial_summary(
+        company_id: int | None = None,
+        allow_all: bool = False,
+    ) -> dict:
         """
-        Retorna resumen financiero global de cajas y flujo de dinero.
+        Retorna resumen financiero de cajas y flujo de dinero aislado por empresa.
         """
         from decimal import Decimal
 
@@ -231,18 +236,32 @@ class CashSessionSelector(BaseSelector[CashSession]):
             is_active=True,
         ).select_related("cash_register", "user")
 
+        today = timezone.localdate()
+        today_movements = CashMovement.objects.filter(
+            created_at__date=today,
+            is_active=True,
+        )
+        closed_today = CashSession.objects.filter(
+            status=CashSession.SessionStatus.CLOSED,
+            end_time__date=today,
+            is_active=True,
+        )
+
+        if company_id is not None:
+            open_sessions = open_sessions.filter(company_id=company_id)
+            today_movements = today_movements.filter(cash_session__company_id=company_id)
+            closed_today = closed_today.filter(company_id=company_id)
+        elif not allow_all:
+            open_sessions = open_sessions.none()
+            today_movements = today_movements.none()
+            closed_today = closed_today.none()
+
         total_open_expected = open_sessions.aggregate(total=Sum("expected_balance"))[
             "total"
         ] or Decimal("0.00")
         total_open_count = open_sessions.count()
 
         # Resumen del día de hoy
-        today = timezone.localdate()
-        today_movements = CashMovement.objects.filter(
-            created_at__date=today,
-            is_active=True,
-        )
-
         today_cash_in = today_movements.filter(
             is_cash=True, movement_type="IN"
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
@@ -253,12 +272,6 @@ class CashSessionSelector(BaseSelector[CashSession]):
             is_cash=False, movement_type="IN"
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
 
-        # Sesiones cerradas hoy y diferencias
-        closed_today = CashSession.objects.filter(
-            status=CashSession.SessionStatus.CLOSED,
-            end_time__date=today,
-            is_active=True,
-        )
         total_difference_today = closed_today.aggregate(total=Sum("difference"))[
             "total"
         ] or Decimal("0.00")

@@ -20,77 +20,17 @@ class BaseSelector(Generic[ModelType]):
     def _apply_company_filter(
         self, qs: QuerySet[ModelType], company_id: Any = None
     ) -> QuerySet[ModelType]:
-        """Aplica filtro tenant al queryset si el modelo posee relación directa o indirecta."""
+        """Aplica filtro tenant al queryset delegando al mapeo canónico compartido."""
         if company_id is None:
             return qs
 
-        comp_id = (
-            getattr(company_id, "id_company", None)
-            or getattr(company_id, "pk", None)
-            or company_id
-        )
-        try:
-            comp_id = int(comp_id)
-        except (ValueError, TypeError):
-            return qs
+        from apps.core.tenant import apply_tenant_filter, extract_company_id
 
-        fields = [f.name for f in self.model._meta.fields]
+        comp_id = extract_company_id(company_id)
+        if comp_id is None:
+            return qs.none()
 
-        if (
-            "company" in fields
-            or "company_id" in fields
-            or hasattr(self.model, "company")
-        ):
-            return qs.filter(company_id=comp_id)
-
-        if (
-            self.model._meta.app_label == "inventory"
-            and self.model.__name__ == "Inventory"
-        ):
-            return qs.filter(product__company_id=comp_id)
-
-        if (
-            self.model._meta.app_label == "inventory"
-            and self.model.__name__ == "InventoryMovement"
-        ):
-            return qs.filter(inventory__product__company_id=comp_id)
-
-        if (
-            self.model._meta.app_label == "sales"
-            and self.model.__name__ == "SaleDetail"
-        ):
-            return qs.filter(sale__company_id=comp_id)
-
-        if (
-            self.model._meta.app_label == "purchases"
-            and self.model.__name__ == "PurchaseDetail"
-        ):
-            return qs.filter(purchase__company_id=comp_id)
-
-        if (
-            self.model._meta.app_label == "invoices"
-            and self.model.__name__ == "InvoiceItem"
-        ):
-            return qs.filter(invoice__company_id=comp_id)
-
-        if self.model._meta.app_label == "cash" and self.model.__name__ in (
-            "CashMovement",
-            "Payment",
-        ):
-            return qs.filter(cash_session__company_id=comp_id)
-
-        if self.model._meta.app_label == "finance":
-            if self.model.__name__ in ("FinancialMovement", "FinancialReconciliation"):
-                return qs.filter(account__company_id=comp_id)
-            if self.model.__name__ == "FinancialTransfer":
-                return qs.filter(source_account__company_id=comp_id)
-
-        if self.model._meta.app_label == "users" and self.model.__name__ == "User":
-            return qs.filter(
-                memberships__company_id=comp_id, memberships__is_active=True
-            ).distinct()
-
-        return qs
+        return apply_tenant_filter(qs, company_id=comp_id)
 
     def get_queryset(
         self, include_deleted: bool = False, company_id: Any = None

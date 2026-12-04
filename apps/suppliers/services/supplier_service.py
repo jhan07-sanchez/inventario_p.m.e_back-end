@@ -36,8 +36,10 @@ class SupplierService(BaseService[Supplier]):
             query = supplier_mgr.filter(
                 document_number=document_number,
             )
-            if company_id:
+            if company_id is not None:
                 query = query.filter(company_id=company_id)
+            else:
+                query = query.filter(company__isnull=True)
 
             if instance is not None:
                 query = query.exclude(

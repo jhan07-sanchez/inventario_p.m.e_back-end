@@ -1,4 +1,5 @@
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.tenant_model import TenantModel
 
@@ -83,6 +84,8 @@ class Customer(TenantModel):
         verbose_name="Notas",
         help_text="Notas adicionales sobre el cliente.",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         verbose_name = "cliente"

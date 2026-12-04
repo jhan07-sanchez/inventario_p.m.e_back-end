@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 from apps.subscriptions.models.subscription import Subscription
@@ -77,6 +78,8 @@ class SubscriptionPayment(ActiveModel):
         default="",
         verbose_name="Observaciones",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "subscription_payments"

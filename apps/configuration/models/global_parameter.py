@@ -1,4 +1,5 @@
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 
@@ -40,6 +41,8 @@ class GlobalParameter(ActiveModel):
         verbose_name="Descripción",
         help_text="Descripción del parametro, para que sirve y como se utiliza.",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "global_parameters"

@@ -4,14 +4,20 @@
 
 1. **Principio Fail-Closed:**
    - Si una petición no define de forma inequívoca el inquilino activo (`X-Company-ID`), y el usuario pertenece a más de una empresa, el sistema deniega el acceso con `PermissionDenied` (HTTP 403).
-   - Queda estrictamente prohibido el uso de fallbacks como `company_id__in` que mezclen datos de diferentes organizaciones en una sola respuesta.
+   - Parámetros `?company_id=` no autorizados son rechazados con HTTP 403 en `TenantContextMiddleware`, y los `company`/`company_id` enviados en payloads de creación son ignorados/sobreescritos desde la empresa autenticada en la vista.
+   - Queda estrictamente prohibido el uso de fallbacks como `company_id__in` que mezclen datos de diferentes organizaciones, consultas huérfanas (`company__isnull=True` en cuentas financieras), o caídas de `CompanyInfoViewSet.current()` a `CompanyInfo.objects.first()`.
    - Eliminación total de cualquier bypass condicional histórico basado en `company_id == 1`.
 
-2. **Inmutabilidad del Inquilino:**
-   - La propiedad `company_id` de cualquier entidad `TenantModel` no puede ser modificada tras su creación. Cualquier intento de alteración en `TenantModel.save()` genera una excepción inmutable `ValidationError`.
+2. **Anti-IDOR / Anti-BOLA y Inmutabilidad del Inquilino:**
+   - Todos los endpoints de detalle, actualización, eliminación, restauración (`restore`) y acciones operativas filtran el objeto mediante la empresa activa antes de operar, retornando **HTTP 404** frente a IDs de otra empresa.
+   - La propiedad `company_id` de cualquier entidad `TenantModel` no puede ser modificada tras su creación. Cualquier intento de alteración en `TenantModel.save()` genera `ValidationError`.
+   - `InvoiceTemplate` preserva `company=None` únicamente para plantillas globales del sistema; los usuarios de empresa pueden leerlas pero no mutarlas ni eliminarlas (`404`).
 
-3. **Validación Cruzada de Relaciones Tenant:**
-   - Al relacionar entidades (e.g. Compras con Proveedores, Ventas con Clientes), los servicios de negocio validan explícitamente que la entidad foránea pertenezca al mismo `company_id`.
+3. **Validación Cruzada de Relaciones Tenant y Límites Globales:**
+   - Los servicios validan explícitamente pertenencia empresarial con `ensure_belongs_to_company` en categorías padre, productos/categorías, inventarios, compras, ventas, facturas/plantillas, sesiones/cajas registradoras, pagos asociados a movimientos de caja y cuentas/categorías financieras.
+   - `GlobalParameterViewSet` restringe creación, edición, borrado y restauración a `IsSaaSSuperuser`.
+   - `Role` soporta nombres homónimos entre empresas distintas manteniendo unicidad global parcial (`unique_global_role_name` cuando `company IS NULL`), e impide a usuarios no superadministradores alterar roles globales del sistema (`403`).
+   - La clave `Idempotency-Key` se aísla por `(company_scope, user, scope, idempotency_key)` para evitar colisiones o reutilización de respuestas entre empresas o usuarios.
 
 ---
 

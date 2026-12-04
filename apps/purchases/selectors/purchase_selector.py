@@ -57,26 +57,42 @@ class PurchaseSelector(BaseSelector[Purchase]):
         )
 
     @staticmethod
-    def get_purchase_payment_filter(purchase_id: int) -> Q:
+    def get_purchase_payment_filter(
+        purchase_id: int,
+        company_id: int | None = None,
+    ) -> Q:
         """
         Retorna la condición Q para identificar pagos asociados a una compra,
         utilizando la ForeignKey relacional 'purchase_id' y manteniendo compatibilidad
-        con referencias de texto históricas.
+        con referencias de texto históricas acotadas estrictamente a la empresa.
         """
         base = f"COMPRA #{purchase_id}"
-        return (
-            Q(purchase_id=purchase_id)
-            | Q(reference=base)
+        legacy_ref_q = (
+            Q(reference=base)
             | Q(reference__startswith=f"{base} -")
             | Q(reference__startswith=f"{base} ")
             | Q(reference__startswith=f"{base}:")
         )
+        if company_id is not None:
+            legacy_q = (
+                Q(purchase__isnull=True)
+                & legacy_ref_q
+                & (
+                    Q(cash_movements__cash_session__company_id=company_id)
+                    | (
+                        Q(cash_movements__isnull=True)
+                        & (Q(sale__isnull=True) | Q(sale__company_id=company_id))
+                    )
+                )
+            )
+            return Q(purchase_id=purchase_id, purchase__company_id=company_id) | legacy_q
+        return Q(purchase_id=purchase_id) | legacy_ref_q
 
     @staticmethod
     def attach_payment_totals(purchases) -> None:
         """
         Pre-calcula y asocia los totales pagados a una lista de compras en una única consulta,
-        utilizando la relación directa purchase_id o la referencia histórica,
+        utilizando la relación directa purchase_id o la referencia histórica aislada por empresa,
         eliminando el problema de consultas N+1 en serializadores de compra.
         """
         import re
@@ -89,20 +105,50 @@ class PurchaseSelector(BaseSelector[Purchase]):
         if not pur_list:
             return
 
-        pur_ids = {p.id_purchase for p in pur_list if p and hasattr(p, "id_purchase")}
+        pur_by_id = {
+            p.id_purchase: getattr(p, "company_id", None)
+            for p in pur_list
+            if p and hasattr(p, "id_purchase")
+        }
+        pur_ids = set(pur_by_id.keys())
         if not pur_ids:
             return
+
+        company_ids = {cid for cid in pur_by_id.values() if cid is not None}
+        legacy_filter = Q(purchase__isnull=True) & Q(reference__startswith="COMPRA #")
+        if company_ids:
+            legacy_filter &= Q(cash_movements__cash_session__company_id__in=company_ids) | (
+                Q(cash_movements__isnull=True)
+                & (Q(sale__isnull=True) | Q(sale__company_id__in=company_ids))
+            )
 
         payments_by_pur = defaultdict(Decimal)
         purchase_ref_re = re.compile(r"^COMPRA #(\d+)(?:\D|$)")
 
-        payments = Payment.objects.filter(
-            Q(purchase_id__in=pur_ids) | Q(reference__startswith="COMPRA #"),
-            status=Payment.PaymentStatus.COMPLETED,
-            is_active=True,
-        ).values("purchase_id", "reference", "amount")
+        payments = (
+            Payment.objects.filter(
+                Q(purchase_id__in=pur_ids) | legacy_filter,
+                status=Payment.PaymentStatus.COMPLETED,
+                is_active=True,
+            )
+            .distinct()
+            .values(
+                "id_payment",
+                "purchase_id",
+                "reference",
+                "amount",
+                "cash_movements__cash_session__company_id",
+                "sale__company_id",
+            )
+        )
 
+        seen_payments = set()
         for p in payments:
+            pay_pk = p.get("id_payment")
+            if pay_pk in seen_payments:
+                continue
+            seen_payments.add(pay_pk)
+
             pid = p.get("purchase_id")
             if pid and pid in pur_ids:
                 payments_by_pur[pid] += p["amount"]
@@ -112,7 +158,14 @@ class PurchaseSelector(BaseSelector[Purchase]):
                 if m:
                     legacy_pid = int(m.group(1))
                     if legacy_pid in pur_ids:
-                        payments_by_pur[legacy_pid] += p["amount"]
+                        expected_cid = pur_by_id.get(legacy_pid)
+                        pay_cid = p.get("cash_movements__cash_session__company_id")
+                        sale_cid = p.get("sale__company_id")
+                        if expected_cid is None or (
+                            pay_cid in (None, expected_cid)
+                            and sale_cid in (None, expected_cid)
+                        ):
+                            payments_by_pur[legacy_pid] += p["amount"]
 
         for p in pur_list:
             p._cached_paid = payments_by_pur.get(p.id_purchase, Decimal("0.00"))

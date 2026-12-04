@@ -1,4 +1,5 @@
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.tenant_model import TenantModel
 
@@ -31,6 +32,8 @@ class Category(TenantModel):
         verbose_name="Categoria padre",
         help_text="Categoria superior a la que pertenece esta categoria.",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         verbose_name = "categoria"

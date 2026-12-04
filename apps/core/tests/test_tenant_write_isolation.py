@@ -1,5 +1,10 @@
+from datetime import timedelta
+from decimal import Decimal
+
+from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -7,6 +12,7 @@ from apps.categories.models import Category
 from apps.company_info.models import CompanyInfo
 from apps.customers.models import Customer
 from apps.products.models import Product
+from apps.subscriptions.models import Plan, Subscription
 from apps.suppliers.models import Supplier
 from apps.users.models import CompanyMembership, Role, User, UserRole
 
@@ -19,7 +25,21 @@ class TenantWriteIsolationTests(TestCase):
     """
 
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
+
+        # Plan con módulos requeridos para las pruebas de escritura
+        self.plan = Plan.objects.create(
+            code="WRITE_TEST_PLAN",
+            name="Plan Test Escritura",
+            price=Decimal("49.00"),
+            billing_cycle=Plan.BillingCycle.MONTHLY,
+            max_users=10,
+            max_products=500,
+            max_invoices_per_month=500,
+            enabled_modules=["categories", "products", "customers", "suppliers", "inventory"],
+            is_active=True,
+        )
 
         # Empresas
         self.company_1 = CompanyInfo.objects.create(
@@ -30,6 +50,24 @@ class TenantWriteIsolationTests(TestCase):
         self.company_2 = CompanyInfo.objects.create(
             business_name="Empresa B",
             tax_id="22222222-2",
+            is_active=True,
+        )
+
+        now = timezone.now()
+        Subscription.objects.create(
+            company=self.company_1,
+            plan=self.plan,
+            status=Subscription.Status.ACTIVE,
+            start_date=now - timedelta(days=1),
+            end_date=now + timedelta(days=30),
+            is_active=True,
+        )
+        Subscription.objects.create(
+            company=self.company_2,
+            plan=self.plan,
+            status=Subscription.Status.ACTIVE,
+            start_date=now - timedelta(days=1),
+            end_date=now + timedelta(days=30),
             is_active=True,
         )
 
