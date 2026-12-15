@@ -50,9 +50,7 @@ class FinancialCategoryViewSet(BaseViewSet):
 
     def get_queryset(self):
         cat_type = self.request.query_params.get("category_type")
-        company_id = getattr(
-            self.request, "company_id", None
-        ) or self.request.query_params.get("company_id")
+        company_id = self.get_company_id(self.request)
         qs = FinancialCategorySelector.get_categories(
             category_type=cat_type,
             company_id=int(company_id) if company_id else None,
@@ -93,12 +91,17 @@ class FinancialCategoryViewSet(BaseViewSet):
 
     @finance_category_create_schema
     def create(self, request, *args, **kwargs):
+        company_id = self.get_company_id(request)
+        if company_id is None and not getattr(request.user, "is_superuser", False):
+            return self.error_response(
+                message="Se requiere una empresa activa para crear categorías financieras.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        company_id = getattr(
-            request, "company_id", None
-        ) or serializer.validated_data.get("company_id")
         try:
             cat = FinancialCategoryService.create_category(
                 name=serializer.validated_data["name"],

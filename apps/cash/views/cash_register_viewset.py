@@ -43,7 +43,7 @@ class CashRegisterViewSet(BaseViewSet):
         return [permission() for permission in classes]
 
     def get_queryset(self):
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
         qs = CashRegisterSelector.get_all(company_id=company_id)
         return self.isolate_queryset(qs)
 
@@ -76,7 +76,13 @@ class CashRegisterViewSet(BaseViewSet):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        company_id = getattr(request, "company_id", None)
+        company_id = self.get_company_id(request)
+        if company_id is None and not getattr(request.user, "is_superuser", False):
+            return self.error_response(
+                message="Se requiere una empresa activa para registrar cajas.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
         serializer.save(company_id=company_id)
         return self.success_response(
             message="Caja registrada correctamente.",

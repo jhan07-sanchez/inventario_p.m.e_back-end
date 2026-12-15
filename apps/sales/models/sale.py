@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.enums import PaymentMethod
 from apps.core.models.tenant_model import TenantModel
@@ -167,6 +168,8 @@ class Sale(TenantModel):
         default="",
         verbose_name="Notas",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "sales"

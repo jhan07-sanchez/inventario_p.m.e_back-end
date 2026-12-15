@@ -16,6 +16,7 @@ from apps.configuration.views.configuration_audit_viewset import (
 from apps.core.context import set_current_company_id
 from apps.core.enums import PaymentMethod
 from apps.core.views.base_viewset import BaseReadOnlyViewSet, BaseViewSet
+from apps.finance.models.financial_account import FinancialAccount
 from apps.products.models import Product
 from apps.purchases.dto.purchase_dto import (
     PurchaseCreateDTO,
@@ -98,6 +99,13 @@ class AuditVerificationSuite(TestCase):
             category=self.cat2,
             purchase_price=Decimal("10"),
             sale_price=Decimal("20"),
+        )
+        self.bank_c1 = FinancialAccount.objects.create(
+            company=self.c1,
+            name="Banco C1",
+            account_type=FinancialAccount.AccountType.BANK,
+            initial_balance=Decimal("10000.00"),
+            current_balance=Decimal("10000.00"),
         )
         self.rf = RequestFactory()
 
@@ -193,6 +201,7 @@ class AuditVerificationSuite(TestCase):
         pay_dto = PurchasePayDTO(
             amount=Decimal("300.00"),
             payment_method=PaymentMethod.TRANSFER,
+            financial_account_id=self.bank_c1.pk,
             reference="TRF-001",
         )
         PurchasePaymentService.pay_purchase(
@@ -245,6 +254,7 @@ class AuditVerificationSuite(TestCase):
         pay_dto = PurchasePayDTO(
             amount=Decimal("100.00"),
             payment_method=PaymentMethod.TRANSFER,
+            financial_account_id=self.bank_c1.pk,
             reference="TRF-ANUL-1",
         )
         PurchasePaymentService.pay_purchase(
@@ -380,6 +390,7 @@ class AuditVerificationSuite(TestCase):
             dto=PurchasePayDTO(
                 amount=Decimal("300.00"),
                 payment_method=PaymentMethod.TRANSFER,
+                financial_account_id=self.bank_c1.pk,
                 reference="P1",
             ),
             user=self.user_multi,
@@ -394,6 +405,7 @@ class AuditVerificationSuite(TestCase):
             dto=PurchasePayDTO(
                 amount=Decimal("700.00"),
                 payment_method=PaymentMethod.TRANSFER,
+                financial_account_id=self.bank_c1.pk,
                 reference="P2",
             ),
             user=self.user_multi,
@@ -409,6 +421,7 @@ class AuditVerificationSuite(TestCase):
                 dto=PurchasePayDTO(
                     amount=Decimal("1.00"),
                     payment_method=PaymentMethod.TRANSFER,
+                    financial_account_id=self.bank_c1.pk,
                     reference="P3-EXCESS",
                 ),
                 user=self.user_multi,

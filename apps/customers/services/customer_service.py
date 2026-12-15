@@ -37,8 +37,10 @@ class CustomerService(BaseService[Customer]):
             )
 
             company_id = data.get("company_id") or getattr(instance, "company_id", None)
-            if company_id:
+            if company_id is not None:
                 query = query.filter(company_id=company_id)
+            else:
+                query = query.filter(company__isnull=True)
 
             if instance is not None:
                 query = query.exclude(

@@ -249,6 +249,14 @@ class SaleHasNoDetailsException(BusinessException):
     default_code = ErrorCodes.SALE_HAS_NO_DETAILS
 
 
+class CustomerRequiredForFormalInvoiceException(BusinessException):
+    default_detail = (
+        "La factura formal requiere un cliente válido. "
+        "Seleccione un cliente existente y habilitado de la empresa."
+    )
+    default_code = ErrorCodes.CUSTOMER_REQUIRED_FOR_FORMAL_INVOICE
+
+
 # ==========================================
 # Excepciones de Configuration
 # ==========================================

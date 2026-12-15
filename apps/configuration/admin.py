@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from apps.configuration.models import (
+    CompanyParameter,
     ConfigurationAudit,
     GlobalParameter,
     SoftwareVersion,
@@ -36,6 +37,44 @@ class GlobalParameterAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
+
+
+@admin.register(CompanyParameter)
+class CompanyParameterAdmin(admin.ModelAdmin):
+    """
+    Configuración del administrador para CompanyParameter (parámetros de empresa).
+    """
+
+    list_display = (
+        "id_parameter",
+        "company",
+        "key",
+        "value",
+        "data_type",
+        "category",
+        "is_active",
+        "updated_at",
+    )
+    search_fields = (
+        "key",
+        "description",
+        "value",
+        "company__business_name",
+        "company__trade_name",
+    )
+    list_filter = (
+        "category",
+        "data_type",
+        "is_active",
+        "created_at",
+        "company",
+    )
+    readonly_fields = (
+        "created_at",
+        "updated_at",
+    )
+    raw_id_fields = ("company",)
+    list_select_related = ("company",)
 
 
 @admin.register(ConfigurationAudit)

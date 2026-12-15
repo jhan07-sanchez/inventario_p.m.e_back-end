@@ -102,6 +102,10 @@ SPECTACULAR_SETTINGS = {
         "SubscriptionStatusEnum": "apps.subscriptions.models.subscription.Subscription.Status",
         "CompanyStatusEnum": "apps.company_info.models.company_info.CompanyInfo.CompanyStatus",
         "CompanyMembershipStatusEnum": "apps.users.models.company_membership.CompanyMembership.MembershipStatus",
+        "NotificationCategoryEnum": "apps.notifications.enums.NotificationCategory",
+        "NotificationPriorityEnum": "apps.notifications.enums.NotificationPriority",
+        "VersionChangelogCategoryEnum": "apps.configuration.models.software_version.VersionChangelogEntry.Category",
+        "SoftwareVersionPriorityEnum": "apps.configuration.models.software_version.SoftwareVersion.Priority",
     },
     # Configuramos los esquemas globales y componentes de seguridad
     "COMPONENTS": {

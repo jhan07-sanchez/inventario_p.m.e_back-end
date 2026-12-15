@@ -190,6 +190,18 @@ class ProductCreateSerializer(serializers.ModelSerializer):
     lógica de negocio y persistencia.
     """
 
+    code = serializers.CharField(
+        max_length=50,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    unit = serializers.ChoiceField(
+        choices=Product.Unit.choices,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
     category = serializers.PrimaryKeyRelatedField(
         queryset=Category.objects.filter(is_active=True),
     )
@@ -229,6 +241,18 @@ class ProductUpdateSerializer(serializers.ModelSerializer):
     La persistencia es delegada al ProductService.
     """
 
+    code = serializers.CharField(
+        max_length=50,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    unit = serializers.ChoiceField(
+        choices=Product.Unit.choices,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
     category = serializers.PrimaryKeyRelatedField(
         queryset=Category.objects.filter(is_active=True),
     )

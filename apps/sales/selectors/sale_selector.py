@@ -1,8 +1,13 @@
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from django.db.models import Prefetch, QuerySet
+from django.db.models import DecimalField, F, Prefetch, Q, QuerySet, Sum, Value
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
+from apps.core.enums import PaymentMethod, PaymentStatus
 from apps.core.selectors.base_selector import BaseSelector
 from apps.invoices.models import Invoice
 from apps.sales.models import Sale, SaleDetail
@@ -32,9 +37,11 @@ class SaleSelector(BaseSelector[Sale]):
             if include_deleted
             else Invoice.objects.filter(is_active=True).only(
                 "id",
+                "sale_id",
                 "invoice_number",
                 "status",
                 "document_type",
+                "due_date",
                 "is_active",
             )
         )
@@ -115,9 +122,11 @@ class SaleSelector(BaseSelector[Sale]):
                     "invoices",
                     queryset=Invoice.objects.filter(is_active=True).only(
                         "id",
+                        "sale_id",
                         "invoice_number",
                         "status",
                         "document_type",
+                        "due_date",
                         "is_active",
                     ),
                     to_attr="prefetched_invoices",
@@ -151,25 +160,157 @@ class SaleSelector(BaseSelector[Sale]):
         return qs.exists()
 
     @staticmethod
+    def attach_payment_totals(sales) -> None:
+        """
+        Pre-calcula totales cobrados, saldo pendiente, vencimiento y estado financiero
+        en batch SQL para evitar consultas N+1 en listados de ventas y cartera.
+        """
+        from apps.cash.models.payment import Payment
+
+        sale_list = list(sales)
+        if not sale_list:
+            return
+
+        sale_ids = [s.id_sale for s in sale_list if s]
+        paid_map: dict[int, Decimal] = {}
+        refunded_sale_ids: set[int] = set()
+
+        if sale_ids:
+            agg = (
+                Payment.objects.filter(
+                    sale_id__in=sale_ids,
+                    status=PaymentStatus.COMPLETED,
+                    is_active=True,
+                )
+                .values("sale_id")
+                .annotate(total=Sum("amount"))
+            )
+            paid_map = {row["sale_id"]: row["total"] or Decimal("0.00") for row in agg}
+            refunded_sale_ids = set(
+                Payment.objects.filter(
+                    sale_id__in=sale_ids,
+                    status=PaymentStatus.REFUNDED,
+                    is_active=True,
+                ).values_list("sale_id", flat=True)
+            )
+
+        today = timezone.localdate()
+        for sale in sale_list:
+            total_paid = paid_map.get(sale.id_sale, Decimal("0.00"))
+            diff = (sale.total or Decimal("0.00")) - total_paid
+            pending_balance = (
+                Decimal("0.00")
+                if sale.status == Sale.SaleStatus.CANCELLED
+                else (diff if diff > Decimal("0.00") else Decimal("0.00"))
+            )
+            invoices = getattr(sale, "prefetched_invoices", None)
+            if invoices is None:
+                invoices = sale.invoices.filter(is_active=True)
+            due_dates = [
+                inv.due_date
+                for inv in invoices
+                if getattr(inv, "due_date", None) is not None
+            ]
+            due_date = min(due_dates) if due_dates else None
+            is_overdue = bool(
+                due_date
+                and due_date < today
+                and pending_balance > Decimal("0.00")
+                and sale.status == Sale.SaleStatus.COMPLETED
+            )
+
+            if sale.status == Sale.SaleStatus.CANCELLED:
+                fin_status = (
+                    "REFUNDED" if sale.id_sale in refunded_sale_ids else "CANCELLED"
+                )
+            elif pending_balance <= Decimal("0.00") and (
+                sale.total or Decimal("0.00")
+            ) > Decimal("0.00"):
+                fin_status = "PAID"
+            elif total_paid > Decimal("0.00"):
+                fin_status = "PARTIAL"
+            elif is_overdue:
+                fin_status = "OVERDUE"
+            else:
+                fin_status = "PENDING"
+
+            sale._cached_payment_info = {
+                "total_paid": total_paid,
+                "pending_balance": pending_balance,
+                "due_date": str(due_date) if due_date else None,
+                "is_overdue": is_overdue,
+                "financial_status": fin_status,
+            }
+
+    @staticmethod
     def filter_sales(
         *,
         customer_id: int | None = None,
+        customer: str | None = None,
+        sale_number: str | None = None,
+        sale_type: str | None = None,
+        payment_method: str | None = None,
         status: str | None = None,
         invoice_number: str | None = None,
         invoice_status: str | None = None,
+        sale_date: str | None = None,
+        subtotal: str | None = None,
+        total: str | None = None,
         is_active: bool | None = True,
         company_id: int | None = None,
     ) -> QuerySet[Sale]:
         """
-        Retorna ventas aplicando filtros opcionales confinado a la empresa.
+        Retorna ventas aplicando filtros server-side confinados a la empresa.
         """
         queryset = SaleSelector.get_all(company_id=company_id)
 
         if customer_id is not None:
             queryset = queryset.filter(customer_id=customer_id)
 
+        if customer:
+            q_cust = customer.strip()
+            if q_cust:
+                queryset = queryset.filter(
+                    Q(customer__business_name__icontains=q_cust)
+                    | Q(customer__first_name__icontains=q_cust)
+                    | Q(customer__last_name__icontains=q_cust)
+                    | Q(customer__document_number__icontains=q_cust)
+                )
+
+        if sale_number:
+            q_num = sale_number.strip().lstrip("#")
+            if q_num:
+                if q_num.isdigit():
+                    queryset = queryset.filter(
+                        Q(sale_number__icontains=q_num) | Q(id_sale=int(q_num))
+                    )
+                else:
+                    queryset = queryset.filter(sale_number__icontains=q_num)
+
+        if sale_type:
+            queryset = queryset.filter(sale_type=sale_type)
+
+        if payment_method:
+            queryset = queryset.filter(payment_method=payment_method)
+
         if status:
             queryset = queryset.filter(status=status)
+
+        if sale_date:
+            try:
+                parsed_date = date.fromisoformat(sale_date.strip())
+                queryset = queryset.filter(sale_date__date=parsed_date)
+            except ValueError:
+                pass
+
+        for field_name, raw_val in (("subtotal", subtotal), ("total", total)):
+            if raw_val:
+                cleaned = raw_val.strip().replace("$", "").replace(",", "")
+                try:
+                    num = Decimal(cleaned)
+                    queryset = queryset.filter(**{field_name: num})
+                except (InvalidOperation, ValueError):
+                    pass
 
         if invoice_number:
             queryset = queryset.filter(
@@ -185,3 +326,119 @@ class SaleSelector(BaseSelector[Sale]):
             queryset = queryset.filter(is_active=is_active)
 
         return queryset.distinct().order_by("-created_at")
+
+    @staticmethod
+    def get_receivables_queryset(
+        *,
+        company_id: int | None = None,
+        customer_id: int | None = None,
+        overdue: bool | None = None,
+        financial_status: str | None = None,
+        search: str | None = None,
+    ) -> QuerySet[Sale]:
+        """
+        Retorna el queryset de cartera (ventas a crédito o con saldo pendiente),
+        incluyendo tanto facturas SALE_INVOICE como tickets POS_TICKET.
+        """
+        qs = (
+            SaleSelector()
+            .get_queryset(company_id=company_id)
+            .filter(status=Sale.SaleStatus.COMPLETED, is_active=True)
+            .annotate(
+                paid_amount=Coalesce(
+                    Sum(
+                        "payments__amount",
+                        filter=Q(
+                            payments__status=PaymentStatus.COMPLETED,
+                            payments__is_active=True,
+                        ),
+                    ),
+                    Value(Decimal("0.00")),
+                    output_field=DecimalField(max_digits=14, decimal_places=2),
+                )
+            )
+            .filter(
+                Q(payment_method=PaymentMethod.CREDIT) | Q(paid_amount__lt=F("total"))
+            )
+        )
+
+        if customer_id is not None:
+            qs = qs.filter(customer_id=customer_id)
+
+        if search:
+            q = search.strip()
+            if q:
+                qs = qs.filter(
+                    Q(sale_number__icontains=q)
+                    | Q(customer__business_name__icontains=q)
+                    | Q(customer__first_name__icontains=q)
+                    | Q(customer__last_name__icontains=q)
+                    | Q(customer__document_number__icontains=q)
+                    | Q(invoices__invoice_number__icontains=q)
+                )
+
+        today = timezone.localdate()
+        if overdue is True:
+            qs = qs.filter(
+                paid_amount__lt=F("total"),
+                invoices__is_active=True,
+                invoices__due_date__lt=today,
+            )
+        elif overdue is False:
+            qs = qs.exclude(
+                paid_amount__lt=F("total"),
+                invoices__is_active=True,
+                invoices__due_date__lt=today,
+            )
+
+        if financial_status:
+            f_stat = financial_status.strip().upper()
+            if f_stat == "PAID":
+                qs = qs.filter(paid_amount__gte=F("total"))
+            elif f_stat == "PARTIAL":
+                qs = qs.filter(
+                    paid_amount__gt=Decimal("0.00"), paid_amount__lt=F("total")
+                )
+            elif f_stat == "PENDING":
+                qs = qs.filter(paid_amount=Decimal("0.00"), paid_amount__lt=F("total"))
+            elif f_stat == "OVERDUE":
+                qs = qs.filter(
+                    paid_amount__lt=F("total"),
+                    invoices__is_active=True,
+                    invoices__due_date__lt=today,
+                )
+
+        return qs.distinct().order_by("-created_at")
+
+    @staticmethod
+    def get_receivables_summary(qs: QuerySet[Sale]) -> dict:
+        """
+        Calcula métricas agregadas de cartera sobre el queryset filtrado.
+        """
+        rows = list(qs)
+        SaleSelector.attach_payment_totals(rows)
+        total_receivables = Decimal("0.00")
+        overdue_receivables = Decimal("0.00")
+        active_accounts_count = 0
+        overdue_count = 0
+        customer_ids: set[int] = set()
+
+        for sale in rows:
+            info = getattr(sale, "_cached_payment_info", {})
+            pending = info.get("pending_balance", Decimal("0.00"))
+            if pending > Decimal("0.00"):
+                total_receivables += pending
+                active_accounts_count += 1
+                if sale.customer_id:
+                    customer_ids.add(sale.customer_id)
+                if info.get("is_overdue"):
+                    overdue_receivables += pending
+                    overdue_count += 1
+
+        return {
+            "total_receivables": str(total_receivables),
+            "overdue_receivables": str(overdue_receivables),
+            "active_accounts_count": active_accounts_count,
+            "overdue_count": overdue_count,
+            "customers_with_debt": len(customer_ids),
+        }

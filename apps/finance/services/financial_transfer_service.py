@@ -150,14 +150,18 @@ class FinancialTransferService(BaseService[FinancialTransfer]):
         transfer_id: int,
         reason: str,
         user,
+        company_id: int | None = None,
     ) -> FinancialTransfer:
         """
         Cancela una transferencia previa restaurando los fondos de forma atómica.
         """
         try:
-            transfer = FinancialTransfer.objects.select_for_update().get(
+            qs = FinancialTransfer.objects.select_for_update().filter(
                 pk=transfer_id, is_active=True
             )
+            if company_id is not None:
+                qs = qs.filter(source_account__company_id=company_id)
+            transfer = qs.get()
         except FinancialTransfer.DoesNotExist:
             raise FinancialTransferNotFoundException(
                 "La transferencia financiera no existe o está inactiva."

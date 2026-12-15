@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -121,7 +122,7 @@ class InventoryViewSet(BaseViewSet):
         Las consultas son delegadas al InventorySelector y aisladas por tenant.
         """
 
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
         qs = InventorySelector.get_inventories(company_id=company_id)
         return self.isolate_queryset(qs)
 
@@ -232,9 +233,18 @@ class InventoryViewSet(BaseViewSet):
             raise_exception=True,
         )
 
+        company_id = self.get_company_id(request)
+        if company_id is None and not getattr(request.user, "is_superuser", False):
+            return self.error_response(
+                message="Se requiere una empresa activa para crear registros de inventario.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
         try:
             inventory = InventoryService.create_inventory(
                 serializer.validated_data,
+                company_id=company_id,
             )
 
             response_serializer = InventoryDetailSerializer(
@@ -371,12 +381,10 @@ class InventoryViewSet(BaseViewSet):
         Restaura un registro de inventario previamente desactivado garantizando aislamiento tenant.
         """
 
-        company_id = getattr(request, "company_id", None)
-        inventory = InventorySelector.get_by_id(
-            pk,
-            include_deleted=True,
-            company_id=company_id,
+        qs = self.isolate_queryset(
+            InventorySelector().get_queryset(include_deleted=True)
         )
+        inventory = get_object_or_404(qs, id_inventory=pk)
 
         try:
             InventoryService.restore_inventory(inventory)
@@ -469,29 +477,36 @@ class InventoryViewSet(BaseViewSet):
             raise_exception=True,
         )
 
-        try:
-            movement = InventoryService.register_entry(
-                inventory=inventory,
-                data=serializer.validated_data,
-                user=request.user,
-            )
+        def _execute():
+            try:
+                movement = InventoryService.register_entry(
+                    inventory=inventory,
+                    data=serializer.validated_data,
+                    user=request.user,
+                )
 
-            response_serializer = InventoryMovementSerializer(
-                movement,
-            )
+                response_serializer = InventoryMovementSerializer(
+                    movement,
+                )
 
-            return self.success_response(
-                message="Entrada registrada correctamente.",
-                code="INVENTORY_ENTRY_REGISTERED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
-            )
+                return self.success_response(
+                    message="Entrada registrada correctamente.",
+                    code="INVENTORY_ENTRY_REGISTERED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible registrar la entrada.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible registrar la entrada.",
+                )
+
+        return self.run_idempotent(
+            request,
+            f"inventory.entry.{inventory.pk}",
+            _execute,
+        )
 
     @inventory_exit_schema
     @action(
@@ -518,29 +533,36 @@ class InventoryViewSet(BaseViewSet):
             raise_exception=True,
         )
 
-        try:
-            movement = InventoryService.register_exit(
-                inventory=inventory,
-                data=serializer.validated_data,
-                user=request.user,
-            )
+        def _execute():
+            try:
+                movement = InventoryService.register_exit(
+                    inventory=inventory,
+                    data=serializer.validated_data,
+                    user=request.user,
+                )
 
-            response_serializer = InventoryMovementSerializer(
-                movement,
-            )
+                response_serializer = InventoryMovementSerializer(
+                    movement,
+                )
 
-            return self.success_response(
-                message="Salida registrada correctamente.",
-                code="INVENTORY_EXIT_REGISTERED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
-            )
+                return self.success_response(
+                    message="Salida registrada correctamente.",
+                    code="INVENTORY_EXIT_REGISTERED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible registrar la salida.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible registrar la salida.",
+                )
+
+        return self.run_idempotent(
+            request,
+            f"inventory.exit.{inventory.pk}",
+            _execute,
+        )
 
     @inventory_adjustment_schema
     @action(
@@ -567,29 +589,36 @@ class InventoryViewSet(BaseViewSet):
             raise_exception=True,
         )
 
-        try:
-            movement = InventoryService.register_adjustment(
-                inventory=inventory,
-                data=serializer.validated_data,
-                user=request.user,
-            )
+        def _execute():
+            try:
+                movement = InventoryService.register_adjustment(
+                    inventory=inventory,
+                    data=serializer.validated_data,
+                    user=request.user,
+                )
 
-            response_serializer = InventoryMovementSerializer(
-                movement,
-            )
+                response_serializer = InventoryMovementSerializer(
+                    movement,
+                )
 
-            return self.success_response(
-                message="Ajuste registrado correctamente.",
-                code="INVENTORY_ADJUSTMENT_REGISTERED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
-            )
+                return self.success_response(
+                    message="Ajuste registrado correctamente.",
+                    code="INVENTORY_ADJUSTMENT_REGISTERED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible registrar el ajuste.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible registrar el ajuste.",
+                )
+
+        return self.run_idempotent(
+            request,
+            f"inventory.adjustment.{inventory.pk}",
+            _execute,
+        )
 
     @inventory_movements_schema
     @action(

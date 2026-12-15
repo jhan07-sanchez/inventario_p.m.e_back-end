@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 from typing import Optional
 
@@ -8,6 +9,8 @@ from rest_framework.exceptions import NotFound, ValidationError
 from apps.company_info.models import CompanyInfo
 from apps.core.models.audit_log import AuditLog
 from apps.subscriptions.models import Plan, Subscription
+
+logger = logging.getLogger(__name__)
 
 
 class SaaSSubscriptionService:
@@ -124,13 +127,17 @@ class SaaSSubscriptionService:
             from apps.notifications.services import NotificationService
 
             NotificationService().notify_subscription_assigned(
-                company_name=company.name,
+                company_name=company.trade_name or company.business_name,
                 plan_name=plan.name,
                 company_id=company.pk,
                 origin_id=str(subscription.pk),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al notificar asignación de suscripción para empresa #%s.",
+                company.pk,
+                exc_info=True,
+            )
 
         return subscription
 
@@ -296,13 +303,20 @@ class SaaSSubscriptionService:
 
             plan_name = getattr(subscription.plan, "name", "Plan")
             NotificationService().notify_subscription_renewed(
-                company_name=subscription.company.name,
+                company_name=(
+                    subscription.company.trade_name
+                    or subscription.company.business_name
+                ),
                 plan_name=plan_name,
                 company_id=subscription.company.pk,
                 origin_id=str(subscription.pk),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al notificar renovación de suscripción para empresa #%s.",
+                subscription.company.pk,
+                exc_info=True,
+            )
 
         return subscription
 
@@ -332,4 +346,8 @@ class SaaSSubscriptionService:
                 },
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al registrar log de auditoría SaaS para empresa #%s.",
+                company.id_company,
+                exc_info=True,
+            )

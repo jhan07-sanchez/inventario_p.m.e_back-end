@@ -12,6 +12,7 @@ class InvoiceTemplateCreateDTO:
     body_content: Optional[str] = None
     footer_content: Optional[str] = None
     is_default: bool = False
+    company_id: Optional[int] = None
 
 
 @dataclass(frozen=True, slots=True)

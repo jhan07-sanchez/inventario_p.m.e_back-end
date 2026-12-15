@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 
@@ -80,6 +81,8 @@ class Plan(ActiveModel):
         verbose_name="Módulos Habilitados",
         help_text="Lista de códigos de módulos con acceso autorizado (ej: ['inventory', 'sales', 'finance', 'cash', 'invoices']).",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "plans"

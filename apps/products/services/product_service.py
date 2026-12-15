@@ -14,6 +14,7 @@ from apps.core.security.services.dashboard_metrics_service import (
     DashboardMetricsService,
 )
 from apps.core.services.base_service import BaseService
+from apps.core.tenant import ensure_belongs_to_company
 from apps.products.models import Product
 
 
@@ -72,17 +73,118 @@ class ProductService(BaseService[Product]):
 
         data = data.copy()
 
+        company_id = (
+            data.get("company_id")
+            if "company_id" in data
+            else (
+                getattr(data.get("company"), "pk", None)
+                if "company" in data
+                else getattr(instance, "company_id", None)
+            )
+        )
+
         code = data.get("code")
         barcode = data.get("barcode")
+        name = data.get("name")
         category = data.get("category")
 
         purchase_price = data.get("purchase_price")
         sale_price = data.get("sale_price")
 
         queryset = getattr(Product, "all_objects", Product.objects).all()
+        if company_id is not None:
+            queryset = queryset.filter(company_id=company_id)
+        else:
+            queryset = queryset.filter(company__isnull=True)
 
         if instance is not None:
             queryset = queryset.exclude(pk=instance.pk)
+
+        if instance is None:
+            from apps.configuration.services.company_parameter_service import (
+                CompanyParameterService,
+            )
+
+            product_cfg = CompanyParameterService.get_company_settings_bundle(
+                company_id,
+                (
+                    "AUTO_GENERATE_SKU",
+                    "DEFAULT_UNIT_OF_MEASURE",
+                    "REQUIRE_PRODUCT_CATEGORY",
+                ),
+            )
+
+            if product_cfg.get("REQUIRE_PRODUCT_CATEGORY", True) and category is None:
+                raise ValidationError(
+                    "La configuración de la empresa exige asignar una categoría al producto."
+                )
+
+            unit_val = data.get("unit")
+            if not unit_val or not str(unit_val).strip():
+                raw_default_unit = (
+                    str(product_cfg.get("DEFAULT_UNIT_OF_MEASURE") or "UNIT")
+                    .strip()
+                    .upper()
+                )
+                unit_alias_map = {
+                    "UND": Product.Unit.UNIT,
+                    "UNIDAD": Product.Unit.UNIT,
+                    "CAJA": Product.Unit.BOX,
+                    "PAQ": Product.Unit.PACKAGE,
+                    "PAQUETE": Product.Unit.PACKAGE,
+                    "KILO": Product.Unit.KILOGRAM,
+                    "KILOGRAM": Product.Unit.KILOGRAM,
+                    "GRAM": Product.Unit.GRAM,
+                    "GRAMO": Product.Unit.GRAM,
+                    "MT": Product.Unit.METER,
+                    "METRO": Product.Unit.METER,
+                    "METER": Product.Unit.METER,
+                    "LT": Product.Unit.LITER,
+                    "LITRO": Product.Unit.LITER,
+                    "LITER": Product.Unit.LITER,
+                    "GALON": Product.Unit.GALLON,
+                    "GALLON": Product.Unit.GALLON,
+                    "ROLLO": Product.Unit.ROLL,
+                    "PAR": Product.Unit.PAIR,
+                }
+                resolved_unit = unit_alias_map.get(raw_default_unit, raw_default_unit)
+                data["unit"] = (
+                    resolved_unit
+                    if resolved_unit in Product.Unit.values
+                    else Product.Unit.UNIT
+                )
+
+            if not code or not str(code).strip():
+                if product_cfg.get("AUTO_GENERATE_SKU", True):
+                    if company_id:
+                        from apps.core.services.company_sequence_service import (
+                            CompanySequenceService,
+                        )
+
+                        _, generated_code = CompanySequenceService.get_next_number(
+                            company_id=company_id,
+                            document_type="PRODUCT",
+                            prefix="PRD",
+                            padding=6,
+                        )
+                        code = generated_code
+                    else:
+                        import uuid
+
+                        code = f"PRD-{uuid.uuid4().hex[:6].upper()}"
+                    data["code"] = code
+                else:
+                    raise ValidationError(
+                        "El código SKU del producto es obligatorio (autogeneración deshabilitada)."
+                    )
+
+        if name is not None:
+            name = name.strip()
+            if not name:
+                raise ValidationError("El nombre del producto no puede estar vacío.")
+            if queryset.filter(name__iexact=name).exists():
+                raise ProductAlreadyExistsException()
+            data["name"] = name
 
         if code is not None:
             code = code.strip().upper()
@@ -112,6 +214,8 @@ class ProductService(BaseService[Product]):
 
             if not category.is_active:
                 raise CategoryInactiveException()
+
+            ensure_belongs_to_company(category, company_id, label="La categoría")
 
         if purchase_price is not None:
             purchase_price = Decimal(str(purchase_price))
@@ -157,8 +261,19 @@ class ProductService(BaseService[Product]):
         data: dict[str, Any],
     ) -> Product:
         """
-        Persiste un nuevo producto.
+        Persiste un nuevo producto validando cuota del plan empresarial.
         """
+        company_ref = data.get("company_id") or data.get("company")
+        if not company_ref:
+            from apps.core.context import get_current_company_id
+
+            company_ref = get_current_company_id()
+        if company_ref:
+            from apps.subscriptions.services.company_entitlement_service import (
+                CompanyEntitlementService,
+            )
+
+            CompanyEntitlementService.enforce_quota(company_ref, "products")
 
         product = Product(**data)
         product.full_clean()

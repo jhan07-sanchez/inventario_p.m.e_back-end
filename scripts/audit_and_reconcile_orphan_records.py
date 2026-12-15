@@ -33,8 +33,8 @@ from django.db import transaction
 
 from apps.cash.models import CashRegister, CashSession
 from apps.categories.models import Category
-from apps.customers.models import Customer
 from apps.company_info.models import CompanyInfo
+from apps.customers.models import Customer
 from apps.finance.models import FinancialAccount
 from apps.invoices.models import Invoice, InvoiceTemplate
 from apps.products.models import Product

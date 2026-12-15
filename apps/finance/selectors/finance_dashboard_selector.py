@@ -2,12 +2,13 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
-from django.db.models import DecimalField, Q, Sum, Value
+from django.db.models import DecimalField, F, Q, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from apps.cash.models.cash_session import CashSession
 from apps.cash.models.payment import Payment
+from apps.core.enums import PaymentMethod
 from apps.finance.models.financial_account import FinancialAccount
 from apps.finance.selectors.financial_account_selector import FinancialAccountSelector
 from apps.finance.selectors.financial_movement_selector import FinancialMovementSelector
@@ -96,36 +97,74 @@ class FinanceDashboardSelector:
             exclude_transfers=True,
         )
 
-        # 3. Cuentas por Cobrar (Ventas pendientes de cobro efectivo)
-        receivables_invoices = Invoice.objects.filter(
-            document_type=Invoice.DocumentType.SALE_INVOICE,
-            status=Invoice.Status.ISSUED,
+        # 3. Cuentas por Cobrar reales (ventas a crédito o con saldo pendiente, incluyendo POS_TICKET y SALE_INVOICE)
+        receivables_sales = Sale.objects.filter(
+            status=Sale.SaleStatus.COMPLETED,
             is_active=True,
         )
         if company_id is not None:
-            receivables_invoices = receivables_invoices.filter(company_id=company_id)
+            receivables_sales = receivables_sales.filter(company_id=company_id)
 
-        receivables_invoices = receivables_invoices.annotate(
-            paid_amount=Coalesce(
-                Sum(
-                    "sale__payments__amount",
-                    filter=Q(
-                        sale__payments__status=Payment.PaymentStatus.COMPLETED,
-                        sale__payments__is_active=True,
+        receivables_sales = (
+            receivables_sales.annotate(
+                paid_amount=Coalesce(
+                    Sum(
+                        "payments__amount",
+                        filter=Q(
+                            payments__status=Payment.PaymentStatus.COMPLETED,
+                            payments__is_active=True,
+                        ),
                     ),
-                ),
-                Value(0.00),
-                output_field=DecimalField(),
+                    Value(Decimal("0.00")),
+                    output_field=DecimalField(max_digits=14, decimal_places=2),
+                )
             )
+            .filter(
+                Q(payment_method=PaymentMethod.CREDIT) | Q(paid_amount__lt=F("total"))
+            )
+            .prefetch_related("invoices")
         )
         total_receivables = Decimal("0.00")
-        for inv in receivables_invoices:
-            if inv.sale_id:
-                pending = inv.total - (inv.paid_amount or Decimal("0.00"))
-                if pending > Decimal("0.00"):
-                    total_receivables += pending
-            else:
-                total_receivables += inv.total
+        overdue_receivables = Decimal("0.00")
+        receivables_count = 0
+        counted_sale_ids = set()
+        for s_obj in receivables_sales:
+            pending = (s_obj.total or Decimal("0.00")) - (
+                s_obj.paid_amount or Decimal("0.00")
+            )
+            if pending > Decimal("0.00"):
+                counted_sale_ids.add(s_obj.id_sale)
+                total_receivables += pending
+                receivables_count += 1
+                due_dates = [
+                    inv.due_date
+                    for inv in s_obj.invoices.all()
+                    if inv.is_active and inv.due_date is not None
+                ]
+                if due_dates and min(due_dates) < today:
+                    overdue_receivables += pending
+
+        # Compatibilidad con facturas formales emitidas sin venta COMPLETED asociada
+        legacy_invoices = Invoice.objects.filter(
+            document_type=Invoice.DocumentType.SALE_INVOICE,
+            status=Invoice.Status.ISSUED,
+            is_active=True,
+        ).exclude(sale_id__in=counted_sale_ids)
+        if company_id is not None:
+            legacy_invoices = legacy_invoices.filter(company_id=company_id)
+
+        for inv in legacy_invoices.select_related("sale"):
+            if inv.sale_id and inv.sale is not None:
+                if inv.sale.status == Sale.SaleStatus.COMPLETED:
+                    continue
+                if inv.sale.status == Sale.SaleStatus.CANCELLED:
+                    continue
+            inv_total = inv.total or Decimal("0.00")
+            if inv_total > Decimal("0.00"):
+                total_receivables += inv_total
+                receivables_count += 1
+                if inv.due_date is not None and inv.due_date < today:
+                    overdue_receivables += inv_total
 
         # 4. Cuentas por Pagar (Compras confirmadas o recibidas con saldo pendiente a proveedores)
         pending_purchases = Purchase.objects.filter(
@@ -286,6 +325,8 @@ class FinanceDashboardSelector:
             },
             "obligations": {
                 "accounts_receivable": str(total_receivables),
+                "overdue_receivables": str(overdue_receivables),
+                "receivables_count": receivables_count,
                 "accounts_payable": str(total_payables),
             },
             "sales_by_payment_method": sales_by_method,

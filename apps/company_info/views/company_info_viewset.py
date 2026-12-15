@@ -94,9 +94,25 @@ class CompanyInfoViewSet(BaseViewSet):
 
     def get_queryset(self):
         """
-        Retorna el queryset.
+        Retorna el queryset de empresas aislado estrictamente según el usuario y contexto activo.
         """
-        return CompanyInfoSelector.get_all()
+        qs = CompanyInfoSelector.get_all()
+        user = getattr(self.request, "user", None)
+        if not user or not getattr(user, "is_authenticated", False):
+            return qs.none()
+
+        company_id = self.get_company_id(self.request)
+        if company_id is not None:
+            return qs.filter(pk=company_id)
+
+        if getattr(user, "is_superuser", False):
+            return qs
+
+        return qs.filter(
+            memberships__user=user,
+            memberships__is_active=True,
+            memberships__status="ACTIVE",
+        ).distinct()
 
     def get_serializer_class(self):
         """
@@ -125,9 +141,9 @@ class CompanyInfoViewSet(BaseViewSet):
     @company_info_detail_schema
     def retrieve(self, request, *args, **kwargs):
         """
-        Obtiene el detalle de una empresa por ID.
+        Obtiene el detalle de una empresa por ID dentro del ámbito autorizado.
         """
-        company = CompanyInfoSelector.get_by_id(kwargs["pk"])
+        company = self.get_queryset().filter(pk=kwargs["pk"]).first()
         if not company:
             return self.error_response(
                 message="Empresa no encontrada.",
@@ -148,13 +164,17 @@ class CompanyInfoViewSet(BaseViewSet):
         """
         Obtiene la información de la empresa activa del contexto del usuario.
         """
-        company = getattr(request, "company", None)
-        if not company:
+        company_id = self.get_company_id(request)
+        if company_id is not None:
+            company = CompanyInfoSelector.get_current(company_id=company_id)
+        elif getattr(request.user, "is_superuser", False):
             company = CompanyInfoSelector.get_current()
+        else:
+            company = None
 
         if not company:
             return self.error_response(
-                message="No hay empresa configurada en el sistema.",
+                message="No hay empresa configurada o autorizada en el contexto actual.",
                 code="NOT_FOUND",
                 status_code=status.HTTP_404_NOT_FOUND,
             )
@@ -196,8 +216,10 @@ class CompanyInfoViewSet(BaseViewSet):
                 CompanyMembership.objects.filter(
                     user=user,
                     is_active=True,
+                    status=CompanyMembership.MembershipStatus.ACTIVE,
                     company__is_active=True,
                 )
+                .exclude(company__status=CompanyInfo.CompanyStatus.CANCELLED)
                 .select_related("company", "role")
                 .order_by("-is_owner", "company__business_name")
             )
@@ -259,7 +281,7 @@ class CompanyInfoViewSet(BaseViewSet):
         """
         Actualiza completamente la empresa.
         """
-        company = CompanyInfoSelector.get_by_id(kwargs["pk"])
+        company = self.get_queryset().filter(pk=kwargs["pk"]).first()
         if not company:
             return self.error_response(
                 message="Empresa no encontrada.",
@@ -294,7 +316,7 @@ class CompanyInfoViewSet(BaseViewSet):
         """
         Actualiza parcialmente la empresa.
         """
-        company = CompanyInfoSelector.get_by_id(kwargs["pk"])
+        company = self.get_queryset().filter(pk=kwargs["pk"]).first()
         if not company:
             return self.error_response(
                 message="Empresa no encontrada.",
@@ -329,7 +351,7 @@ class CompanyInfoViewSet(BaseViewSet):
         """
         Desactiva lógicamente la empresa.
         """
-        company = CompanyInfoSelector.get_by_id(kwargs["pk"])
+        company = self.get_queryset().filter(pk=kwargs["pk"]).first()
         if not company:
             return self.error_response(
                 message="Empresa no encontrada.",
@@ -361,7 +383,7 @@ class CompanyInfoViewSet(BaseViewSet):
         """
         Sube o actualiza el logo de la empresa.
         """
-        company = CompanyInfoSelector.get_by_id(pk)
+        company = self.get_queryset().filter(pk=pk).first()
         if not company:
             return self.error_response(
                 message="Empresa no encontrada.",
@@ -411,7 +433,7 @@ class CompanyInfoViewSet(BaseViewSet):
         """
         Elimina el logo de la empresa.
         """
-        company = CompanyInfoSelector.get_by_id(pk)
+        company = self.get_queryset().filter(pk=pk).first()
         if not company:
             return self.error_response(
                 message="Empresa no encontrada.",

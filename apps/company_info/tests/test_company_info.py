@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
@@ -8,7 +10,9 @@ from apps.company_info.dto.company_info_dto import CompanyInfoUpdateDto
 from apps.company_info.models.company_info import CompanyInfo
 from apps.company_info.selectors.company_info_selector import CompanyInfoSelector
 from apps.company_info.services.company_info_service import CompanyInfoService
-from apps.users.models import Role, User, UserRole
+from apps.subscriptions.models import Plan
+from apps.subscriptions.services.subscription_service import SubscriptionService
+from apps.users.models import CompanyMembership, Role, User, UserRole
 
 
 class CompanyInfoTests(TestCase):
@@ -44,6 +48,28 @@ class CompanyInfoTests(TestCase):
             phone="6013334455",
             email="info@pme.com",
             is_active=True,
+        )
+        CompanyMembership.objects.create(
+            user=self.user,
+            company=self.company,
+            role=self.role,
+            is_owner=True,
+            is_active=True,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
+        self.plan = Plan.objects.create(
+            code="COMP_FULL",
+            name="Plan Empresa",
+            price=Decimal("0.00"),
+            billing_cycle=Plan.BillingCycle.MONTHLY,
+            max_users=10,
+            max_products=1000,
+            max_invoices_per_month=1000,
+            enabled_modules=["configuration", "settings", "products", "sales"],
+            is_active=True,
+        )
+        SubscriptionService.assign_or_renew_plan(
+            self.company, self.plan, duration_days=365
         )
 
     def tearDown(self):
@@ -127,12 +153,15 @@ class CompanyInfoTests(TestCase):
     def test_my_companies_action_returns_user_companies(self):
         from apps.users.models import CompanyMembership
 
-        CompanyMembership.objects.create(
+        CompanyMembership.objects.update_or_create(
             user=self.user,
             company=self.company,
-            role=self.role,
-            is_owner=True,
-            status=CompanyMembership.MembershipStatus.ACTIVE,
+            defaults={
+                "role": self.role,
+                "is_owner": True,
+                "is_active": True,
+                "status": CompanyMembership.MembershipStatus.ACTIVE,
+            },
         )
 
         res = self.client.get(reverse("company-info-my-companies"))
@@ -200,6 +229,13 @@ class CompanyInfoTests(TestCase):
             permissions={"settings.view": True},
         )
         UserRole.objects.create(user=viewer, role=viewer_role)
+        CompanyMembership.objects.create(
+            user=viewer,
+            company=self.company,
+            role=viewer_role,
+            is_active=True,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
 
         viewer_client = APIClient()
         login_res = viewer_client.post(

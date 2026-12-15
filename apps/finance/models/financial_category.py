@@ -1,4 +1,5 @@
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 
@@ -47,6 +48,8 @@ class FinancialCategory(ActiveModel):
         verbose_name="Empresa",
     )
 
+    history = HistoricalRecords()
+
     class Meta:
         db_table = "financial_categories"
         verbose_name = "Categoría Financiera"
@@ -55,6 +58,10 @@ class FinancialCategory(ActiveModel):
         indexes = [
             models.Index(fields=["category_type"]),
             models.Index(fields=["is_active"]),
+            models.Index(
+                fields=["company", "is_active"],
+                name="fin_cat_comp_active_idx",
+            ),
         ]
         constraints = [
             models.UniqueConstraint(

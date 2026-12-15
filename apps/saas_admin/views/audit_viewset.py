@@ -3,7 +3,7 @@ from django.db.models import Q
 from apps.core.models.audit_log import AuditLog
 from apps.core.pagination.custom_pagination import CustomPagination
 from apps.core.views.base_viewset import BaseGenericViewSet
-from apps.saas_admin.permissions import IsSaaSAdmin
+from apps.saas_admin.permissions import HasSaaSPermission, IsSaaSAdmin
 from apps.saas_admin.serializers.audit_serializer import SaaSAuditLogSerializer
 
 
@@ -14,7 +14,7 @@ class SaaSAuditViewSet(BaseGenericViewSet):
     Protegido por IsSaaSAdmin.
     """
 
-    permission_classes = [IsSaaSAdmin]
+    permission_classes = [IsSaaSAdmin, HasSaaSPermission("saas.audit.view")]
     pagination_class = CustomPagination
     serializer_class = SaaSAuditLogSerializer
 

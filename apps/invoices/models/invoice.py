@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.tenant_model import TenantModel
 from apps.invoices.models.invoice_template import InvoiceTemplate
@@ -166,6 +167,8 @@ class Invoice(TenantModel):
         default="",
         verbose_name="Pie de Ticket Empresa (Snapshot)",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "invoices"

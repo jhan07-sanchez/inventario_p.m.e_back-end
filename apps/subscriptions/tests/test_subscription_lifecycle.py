@@ -3,27 +3,29 @@ Pruebas integrales de ciclo de vida de suscripciones, expiración,
 período de gracia, modo solo lectura, middleware y comando de expiración.
 """
 
+import json
 from datetime import timedelta
 from decimal import Decimal
-import json
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import call_command
-from django.test import RequestFactory, TestCase, override_settings
+from django.test import RequestFactory, TestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from apps.core.models.audit_log import AuditLog
 from apps.company_info.models import CompanyInfo
 from apps.core.middlewares.subscription_middleware import SubscriptionMiddleware
+from apps.core.models.audit_log import AuditLog
 from apps.subscriptions.models import Plan, Subscription
 from apps.subscriptions.selectors.subscription_selector import SubscriptionSelector
-from apps.subscriptions.services.plan_limit_validator_service import PlanLimitValidatorService
+from apps.subscriptions.services.plan_limit_validator_service import (
+    PlanLimitValidatorService,
+)
 from apps.subscriptions.services.subscription_contact_service import (
     SubscriptionContactService,
 )
-from apps.subscriptions.services.subscription_service import SubscriptionService
 from apps.users.models import CompanyMembership, Role
 
 User = get_user_model()
@@ -31,6 +33,7 @@ User = get_user_model()
 
 class SubscriptionLifecycleTestCase(TestCase):
     def setUp(self):
+        cache.clear()
         self.user = User.objects.create_user(
             username="test_owner@pme.com",
             email="test_owner@pme.com",
@@ -617,8 +620,16 @@ class SubscriptionLifecycleTestCase(TestCase):
             self.assertTrue(em.startswith("mailto:ventas@inventariopme.com?subject="))
 
             status_data = SubscriptionSelector.get_subscription_status(self.company)
-            self.assertTrue(status_data["contact_whatsapp"].startswith("https://wa.me/573001234567?text="))
-            self.assertTrue(status_data["contact_email"].startswith("mailto:ventas@inventariopme.com?subject="))
+            self.assertTrue(
+                status_data["contact_whatsapp"].startswith(
+                    "https://wa.me/573001234567?text="
+                )
+            )
+            self.assertTrue(
+                status_data["contact_email"].startswith(
+                    "mailto:ventas@inventariopme.com?subject="
+                )
+            )
 
         # 2. Con variables vacías / ausentes -> deben retornar None
         with self.settings(
@@ -654,9 +665,13 @@ class SubscriptionLifecycleTestCase(TestCase):
                 HTTP_X_COMPANY_ID=str(self.company.pk),
             )
             self.assertEqual(res.status_code, status.HTTP_200_OK)
-            print("\n--- [JSON RESPONSE GET /api/v1/subscriptions/current/status/]: ---")
+            print(
+                "\n--- [JSON RESPONSE GET /api/v1/subscriptions/current/status/]: ---"
+            )
             print(json.dumps(res.json(), indent=2, ensure_ascii=False))
-            print("------------------------------------------------------------------\n")
+            print(
+                "------------------------------------------------------------------\n"
+            )
             data = res.json()["data"]
             self.assertIsNotNone(data["contact_whatsapp"])
             self.assertIsNotNone(data["contact_email"])

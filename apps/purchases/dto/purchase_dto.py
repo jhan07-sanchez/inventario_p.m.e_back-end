@@ -39,5 +39,6 @@ class PurchasePayDTO:
     amount: Decimal
     payment_method: str
     cash_session_id: Optional[int] = None
+    financial_account_id: Optional[int] = None
     reference: str = ""
     notes: str = ""

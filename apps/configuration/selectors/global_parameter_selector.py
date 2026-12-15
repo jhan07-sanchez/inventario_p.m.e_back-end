@@ -1,8 +1,10 @@
-from django.core.cache import cache
 from django.db.models import QuerySet
 from django.shortcuts import get_object_or_404
 
 from apps.configuration.models import GlobalParameter
+from apps.configuration.services.configuration_cache_service import (
+    ConfigurationCacheService,
+)
 from apps.core.selectors.base_selector import BaseSelector
 
 
@@ -54,8 +56,7 @@ class GlobalParameterSelector(BaseSelector[GlobalParameter]):
             return None
 
         norm_key = key.strip().upper()
-        cache_key = f"global_param_{norm_key}"
-        cached_val = cache.get(cache_key)
+        cached_val = ConfigurationCacheService.get_global_parameter(norm_key)
 
         if cached_val is not None:
             return cached_val
@@ -63,6 +64,6 @@ class GlobalParameterSelector(BaseSelector[GlobalParameter]):
         val = GlobalParameter.objects.filter(key=norm_key, is_active=True).first()
 
         if val:
-            cache.set(cache_key, val, timeout=3600)  # 1 hora
+            ConfigurationCacheService.set_global_parameter(norm_key, val, timeout=3600)
 
         return val

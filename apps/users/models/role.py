@@ -21,9 +21,8 @@ class Role(BaseModel):
     )
     role_name = models.CharField(
         max_length=100,
-        unique=True,
         verbose_name="Nombre del rol",
-        help_text="Nombre único del rol.",
+        help_text="Nombre único del rol dentro de la empresa o a nivel global.",
     )
     role_description = models.TextField(
         blank=True, null=True, verbose_name="Descripción"
@@ -56,7 +55,12 @@ class Role(BaseModel):
             models.UniqueConstraint(
                 fields=["company", "role_name"],
                 name="unique_company_role_name",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["role_name"],
+                condition=models.Q(company__isnull=True),
+                name="unique_global_role_name",
+            ),
         ]
 
         indexes = [
@@ -72,4 +76,4 @@ class Role(BaseModel):
         super().save(*args, **kwargs)
         from apps.core.security.services.permission_service import PermissionService
 
-        PermissionService.invalidate_user_cache()
+        PermissionService.invalidate_user_cache(company_id=self.company_id)

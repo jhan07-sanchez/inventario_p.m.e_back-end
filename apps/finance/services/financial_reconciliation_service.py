@@ -36,7 +36,9 @@ class FinancialReconciliationService(BaseService[FinancialReconciliation]):
             )
 
         try:
-            account = FinancialAccount.objects.get(pk=dto.account_id, is_active=True)
+            account = FinancialAccount.objects.select_for_update().get(
+                pk=dto.account_id, is_active=True
+            )
         except FinancialAccount.DoesNotExist:
             raise FinancialAccountNotFoundException(
                 "La cuenta financiera especificada no existe o está inactiva."
@@ -73,11 +75,15 @@ class FinancialReconciliationService(BaseService[FinancialReconciliation]):
         cls,
         reconciliation_id: int,
         user,
+        company_id: int | None = None,
     ) -> FinancialReconciliation:
         try:
-            reconciliation = FinancialReconciliation.objects.select_for_update().get(
+            qs = FinancialReconciliation.objects.select_for_update().filter(
                 pk=reconciliation_id, is_active=True
             )
+            if company_id is not None:
+                qs = qs.filter(account__company_id=company_id)
+            reconciliation = qs.get()
         except FinancialReconciliation.DoesNotExist:
             raise FinancialReconciliationNotFoundException(
                 "La conciliación financiera no existe o está inactiva."
@@ -91,8 +97,10 @@ class FinancialReconciliationService(BaseService[FinancialReconciliation]):
                 "La conciliación ya se encuentra cerrada y conciliada."
             )
 
-        # Recalcular diferencia final
-        account = reconciliation.account
+        # Recalcular diferencia final bloqueando la cuenta financiera contra carreras concurrentes
+        account = FinancialAccount.objects.select_for_update().get(
+            pk=reconciliation.account_id
+        )
         reconciliation.book_balance = account.current_balance
         reconciliation.difference = (
             reconciliation.statement_balance - reconciliation.book_balance

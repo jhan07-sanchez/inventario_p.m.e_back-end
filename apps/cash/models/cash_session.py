@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.cash.models.cash_register import CashRegister
 from apps.core.models.tenant_model import TenantModel
@@ -96,6 +97,8 @@ class CashSession(TenantModel):
         default="",
         verbose_name="Notas",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "cash_sessions"

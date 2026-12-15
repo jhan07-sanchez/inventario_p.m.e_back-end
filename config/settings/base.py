@@ -93,6 +93,7 @@ MIDDLEWARE = [
 # Configuración CORS Multi-Tenant
 # =======================================
 CORS_ALLOW_HEADERS = list(default_headers) + [
+    "idempotency-key",
     "x-company-id",
     "X-Company-ID",
 ]

@@ -78,7 +78,9 @@ class SubscriptionSelector:
         Retorna el estado de vigencia, modo de lectura y autorización de escritura de la empresa.
         Soporta caché por empresa y cálculo en tiempo real con timezone.now().
         """
-        contact_whatsapp, contact_email = SubscriptionContactService.get_channels(company)
+        contact_whatsapp, contact_email = SubscriptionContactService.get_channels(
+            company
+        )
 
         if not company:
             return {
@@ -157,9 +159,7 @@ class SubscriptionSelector:
             "days_overdue": sub.days_overdue,
             "is_in_grace_period": sub.is_in_grace_period,
             "grace_period_days": (
-                sub.grace_period_days
-                if sub.status != Subscription.Status.TRIAL
-                else 0
+                sub.grace_period_days if sub.status != Subscription.Status.TRIAL else 0
             ),
             "renew_url": None,
             "contact_whatsapp": contact_whatsapp,

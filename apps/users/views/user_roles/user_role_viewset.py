@@ -1,5 +1,8 @@
+from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import OrderingFilter, SearchFilter
 
 from apps.core.helpers.boolean_parser import parse_bool
@@ -99,13 +102,14 @@ class UserRoleViewSet(BaseViewSet):
 
     def get_queryset(self):
         """
-        Retorna las asignaciones aplicando filtros.
+        Retorna las asignaciones aplicando filtros y aislamiento por tenant.
         """
-        return UserRoleSelector.filter_user_roles(
+        qs = UserRoleSelector.filter_user_roles(
             user=self.request.query_params.get("user"),
             role=self.request.query_params.get("role"),
             is_active=parse_bool(self.request.query_params.get("is_active")),
         )
+        return self.isolate_queryset(qs)
 
     def get_serializer_class(self):
         """
@@ -156,9 +160,7 @@ class UserRoleViewSet(BaseViewSet):
         Obtiene el detalle de una asignacion de rol.
         """
 
-        user_role = UserRoleSelector.get_by_id(
-            kwargs["pk"],
-        )
+        user_role = self.get_object()
 
         serializer = self.get_serializer(
             user_role,
@@ -176,6 +178,13 @@ class UserRoleViewSet(BaseViewSet):
         Asignar un rol a un usuario.
         """
 
+        company_id = self.get_company_id(request)
+        is_superuser = bool(getattr(request.user, "is_superuser", False))
+        if company_id is None and not is_superuser:
+            raise PermissionDenied(
+                "Se requiere una empresa activa para asignar roles a usuarios."
+            )
+
         serializer = self.get_serializer(
             data=request.data,
         )
@@ -184,9 +193,16 @@ class UserRoleViewSet(BaseViewSet):
             raise_exception=True,
         )
 
-        user_role = UserRoleService.create_user_role(
-            serializer.validated_data,
-        )
+        try:
+            user_role = UserRoleService.create_user_role(
+                serializer.validated_data,
+                company_id=company_id,
+            )
+        except ValidationError as exception:
+            return self.handle_validation_error(
+                exception,
+                message="No fue posible asignar el rol al usuario.",
+            )
 
         response_serializer = UserRoleDetailSerializer(
             user_role,
@@ -204,9 +220,8 @@ class UserRoleViewSet(BaseViewSet):
         Actualiza completamente una asignacion de rol.
         """
 
-        user_role = UserRoleSelector.get_by_id(
-            kwargs["pk"],
-        )
+        user_role = self.get_object()
+        company_id = self.get_company_id(request)
 
         serializer = self.get_serializer(
             user_role,
@@ -215,10 +230,17 @@ class UserRoleViewSet(BaseViewSet):
 
         serializer.is_valid(raise_exception=True)
 
-        user_role = UserRoleService.update_user_role(
-            user_role=user_role,
-            validated_data=serializer.validated_data,
-        )
+        try:
+            user_role = UserRoleService.update_user_role(
+                user_role=user_role,
+                validated_data=serializer.validated_data,
+                company_id=company_id,
+            )
+        except ValidationError as exception:
+            return self.handle_validation_error(
+                exception,
+                message="No fue posible actualizar la asignación de rol.",
+            )
 
         responce_serializer = UserRoleDetailSerializer(
             user_role,
@@ -236,9 +258,8 @@ class UserRoleViewSet(BaseViewSet):
         actualiza parcialmente una asignacion de rol.
         """
 
-        user_role = UserRoleSelector.get_by_id(
-            kwargs["pk"],
-        )
+        user_role = self.get_object()
+        company_id = self.get_company_id(request)
 
         serializer = self.get_serializer(
             user_role,
@@ -250,10 +271,17 @@ class UserRoleViewSet(BaseViewSet):
             raise_exception=True,
         )
 
-        user_role = UserRoleService.update_user_role(
-            user_role=user_role,
-            validated_data=serializer.validated_data,
-        )
+        try:
+            user_role = UserRoleService.update_user_role(
+                user_role=user_role,
+                validated_data=serializer.validated_data,
+                company_id=company_id,
+            )
+        except ValidationError as exception:
+            return self.handle_validation_error(
+                exception,
+                message="No fue posible actualizar la asignación de rol.",
+            )
 
         responce_serializer = UserRoleDetailSerializer(
             user_role,
@@ -271,9 +299,7 @@ class UserRoleViewSet(BaseViewSet):
         Realiza el borrado logico de una asignacion de rol.
         """
 
-        user_role = UserRoleSelector.get_by_id(
-            kwargs["pk"],
-        )
+        user_role = self.get_object()
 
         UserRoleService.deactivate_user_role(
             user_role,
@@ -292,13 +318,13 @@ class UserRoleViewSet(BaseViewSet):
     )
     def restore(self, request, pk=None):
         """
-        Restaura una asignacion previamente desactivada.
+        Restaura una asignacion previamente desactivada dentro del tenant.
         """
 
-        user_role = UserRoleSelector.get_by_id(
-            pk,
-            include_deleted=True,
+        qs = self.isolate_queryset(
+            UserRoleSelector().get_queryset(include_deleted=True)
         )
+        user_role = get_object_or_404(qs, id_user_role=pk)
 
         UserRoleService.restore_user_role(
             user_role,

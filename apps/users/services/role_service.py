@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.core.cache import cache
 from django.db import transaction
 
 from apps.core.exceptions.custom_exceptions import (
@@ -11,6 +10,7 @@ from apps.core.exceptions.custom_exceptions import (
     RoleInactiveException,
 )
 from apps.core.security.registry import SecurityRegistry
+from apps.core.security.services.permission_service import PermissionService
 from apps.core.services.base_service import BaseService
 from apps.users.models import Role
 
@@ -63,9 +63,20 @@ class RoleService(BaseService[Role]):
                 Si los permisos enviados no son válidos.
         """
 
+        company_id = (
+            data.get("company_id")
+            if "company_id" in data
+            else (
+                getattr(data.get("company"), "pk", None)
+                if "company" in data
+                else getattr(instance, "company_id", None)
+            )
+        )
+
         self._validate_role_name(
             role_name=data.get("role_name"),
             instance=instance,
+            company_id=company_id,
         )
 
         self._validate_permissions(
@@ -78,9 +89,10 @@ class RoleService(BaseService[Role]):
     def _validate_role_name(
         role_name: str | None,
         instance: Role | None = None,
+        company_id: int | None = None,
     ) -> None:
         """
-        Valida que el nombre del rol sea único.
+        Valida que el nombre del rol sea único dentro de su empresa (o globalmente).
 
         La comparación se realiza sin distinguir mayúsculas
         y minúsculas.
@@ -93,6 +105,10 @@ class RoleService(BaseService[Role]):
         queryset = role_mgr.filter(
             role_name__iexact=role_name,
         )
+        if company_id is not None:
+            queryset = queryset.filter(company_id=company_id)
+        else:
+            queryset = queryset.filter(company__isnull=True)
 
         if instance is not None:
             queryset = queryset.exclude(
@@ -224,13 +240,8 @@ class RoleService(BaseService[Role]):
         """
         Crea un nuevo rol aplicando las reglas de negocio.
         """
-        company_id = validated_data.pop("company_id", None)
-
-        role = Role.objects.create(
-            company_id=company_id,
-            **validated_data,
-        )
-
+        role = RoleService().create(**validated_data)
+        PermissionService.invalidate_user_cache(company_id=role.company_id)
         return role
 
     @staticmethod
@@ -247,7 +258,7 @@ class RoleService(BaseService[Role]):
             role,
             **validated_data,
         )
-        cache.clear()
+        PermissionService.invalidate_user_cache(company_id=role.company_id)
         return role
 
     @staticmethod
@@ -265,7 +276,7 @@ class RoleService(BaseService[Role]):
             role,
             soft_delete=True,
         )
-        cache.clear()
+        PermissionService.invalidate_user_cache(company_id=role.company_id)
         return role
 
     @staticmethod
@@ -278,5 +289,5 @@ class RoleService(BaseService[Role]):
         """
 
         role = RoleService().restore(role)
-        cache.clear()
+        PermissionService.invalidate_user_cache(company_id=role.company_id)
         return role

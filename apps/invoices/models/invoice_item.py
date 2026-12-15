@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.base_model import BaseModel
 from apps.invoices.models.invoice import Invoice
@@ -62,6 +63,8 @@ class InvoiceItem(BaseModel):
         validators=[MinValueValidator(Decimal("0.00"))],
         verbose_name="Subtotal (Línea)",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "invoice_items"

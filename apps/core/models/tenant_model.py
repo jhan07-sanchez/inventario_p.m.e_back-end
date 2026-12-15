@@ -73,7 +73,8 @@ class TenantModel(ActiveModel):
         Garantiza la inyección automática del tenant activo si no ha sido especificado,
         y bloquea la mutación de la empresa en registros existentes (prevención IDOR).
         """
-        if not self.company_id:
+        company_field = self._meta.get_field("company")
+        if not self.company_id and not company_field.null:
             from apps.core.context import get_current_company_id
 
             ctx_company_id = get_current_company_id()
@@ -95,8 +96,8 @@ class TenantModel(ActiveModel):
                         )
                     self.company_id = default_company.pk
 
-        # Si el registro ya existe en BD, verificar que no se intente mutar a otra empresa
-        if self.pk and self.company_id:
+        # Si el registro ya existe en BD, verificar que no se intente mutar a otra empresa o dejarlo huérfano
+        if self.pk:
             if (
                 hasattr(self, "_loaded_company_id")
                 and self._loaded_company_id is not None

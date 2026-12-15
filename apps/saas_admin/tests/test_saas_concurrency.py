@@ -1,8 +1,9 @@
 import threading
+import time
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.db import connection
+from django.db import OperationalError, connection
 from django.test import TransactionTestCase
 
 from apps.company_info.models import CompanyInfo
@@ -70,14 +71,26 @@ class SaaSSubscriptionConcurrencyTests(TransactionTestCase):
         def assign_worker(plan, label):
             try:
                 barrier.wait(timeout=5)
-                sub = SaaSSubscriptionService.assign_plan(
-                    company_id=self.company.pk,
-                    plan_id=plan.pk,
-                    duration_days=30,
-                    notes=f"Asignación concurrente desde {label}",
-                    actor_user=self.admin_user,
-                )
-                results.append((label, sub.pk))
+                for attempt in range(5):
+                    try:
+                        sub = SaaSSubscriptionService.assign_plan(
+                            company_id=self.company.pk,
+                            plan_id=plan.pk,
+                            duration_days=30,
+                            notes=f"Asignación concurrente desde {label}",
+                            actor_user=self.admin_user,
+                        )
+                        results.append((label, sub.pk))
+                        break
+                    except OperationalError as op_err:
+                        if (
+                            connection.vendor == "sqlite"
+                            and "locked" in str(op_err).lower()
+                            and attempt < 4
+                        ):
+                            time.sleep(0.05 * (attempt + 1))
+                            continue
+                        raise
             except Exception as e:
                 errors.append((label, type(e).__name__, str(e)))
             finally:
@@ -180,12 +193,24 @@ class SaaSSubscriptionConcurrencyTests(TransactionTestCase):
         def renew_worker():
             try:
                 barrier.wait(timeout=5)
-                SaaSSubscriptionService.renew_subscription(
-                    subscription_id=sub.pk,
-                    duration_days=30,
-                    reason="Renovación concurrente",
-                    actor_user=self.admin_user,
-                )
+                for attempt in range(5):
+                    try:
+                        SaaSSubscriptionService.renew_subscription(
+                            subscription_id=sub.pk,
+                            duration_days=30,
+                            reason="Renovación concurrente",
+                            actor_user=self.admin_user,
+                        )
+                        break
+                    except OperationalError as op_err:
+                        if (
+                            connection.vendor == "sqlite"
+                            and "locked" in str(op_err).lower()
+                            and attempt < 4
+                        ):
+                            time.sleep(0.05 * (attempt + 1))
+                            continue
+                        raise
             except Exception:
                 pass
             finally:
@@ -234,12 +259,24 @@ class SaaSSubscriptionConcurrencyTests(TransactionTestCase):
         def renew_worker():
             try:
                 barrier.wait(timeout=5)
-                SaaSSubscriptionService.renew_subscription(
-                    subscription_id=sub.pk,
-                    duration_days=30,
-                    reason="Renovación concurrente",
-                    actor_user=self.admin_user,
-                )
+                for attempt in range(5):
+                    try:
+                        SaaSSubscriptionService.renew_subscription(
+                            subscription_id=sub.pk,
+                            duration_days=30,
+                            reason="Renovación concurrente",
+                            actor_user=self.admin_user,
+                        )
+                        break
+                    except OperationalError as op_err:
+                        if (
+                            connection.vendor == "sqlite"
+                            and "locked" in str(op_err).lower()
+                            and attempt < 4
+                        ):
+                            time.sleep(0.05 * (attempt + 1))
+                            continue
+                        raise
             except Exception:
                 pass
             finally:

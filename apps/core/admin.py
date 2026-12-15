@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from apps.core.models.audit_log import AuditLog
+from apps.core.models.idempotency_key import IdempotencyKey
 
 
 @admin.register(AuditLog)
@@ -59,3 +60,35 @@ class AuditLogAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(IdempotencyKey)
+class IdempotencyKeyAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "company_scope",
+        "user",
+        "scope",
+        "idempotency_key",
+        "status",
+        "response_status",
+        "created_at",
+        "expires_at",
+    )
+    list_filter = ("status", "scope", "company_scope")
+    search_fields = ("idempotency_key", "scope", "user__username")
+    readonly_fields = (
+        "company",
+        "company_scope",
+        "user",
+        "scope",
+        "idempotency_key",
+        "request_method",
+        "request_path",
+        "request_hash",
+        "status",
+        "response_status",
+        "response_body",
+        "created_at",
+        "expires_at",
+    )

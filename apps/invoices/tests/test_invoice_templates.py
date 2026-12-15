@@ -275,3 +275,205 @@ class InvoiceTemplateTests(TestCase):
         self.assertEqual(invoice.company_name_snapshot, "Nombre Corporativo Histórico")
         self.assertEqual(invoice.company_tax_id_snapshot, "900000001-1")
         self.assertEqual(invoice.company_address_snapshot, "Av 1 # 2-3")
+
+    def test_xss_security_blocks_svg_style_srcdoc_and_escapes_sample_data(self):
+        """Valida bloqueo de vectores XSS peligrosos y escape HTML en vista previa."""
+        from django.core.exceptions import ValidationError
+
+        for bad_html in [
+            "<script>alert(1)</script>",
+            "<svg onload='alert(1)'></svg>",
+            "<style>body{display:none}</style>",
+            '<iframe srcdoc="<p>xss</p>"></iframe>',
+            '<button formaction="javascript:alert(1)">X</button>',
+            '<a href="data:text/html,<script>alert(1)</script>">link</a>',
+        ]:
+            with self.assertRaises(ValidationError):
+                InvoiceTemplateService.validate_content_security(bad_html)
+
+        preview = InvoiceTemplateService.render_preview_sections(
+            document_type=InvoiceTemplate.DocumentType.SALE_INVOICE,
+            name="Preview Seguro",
+            header_content="<div>Cliente: {{customer_name}} | {{company_logo}}</div>",
+            body_content="<div>{{#items}}<span>{{item_name}}</span>{{/items}}</div>",
+            footer_content="<div>{{invoice_footer}}</div>",
+            sample_data={
+                "customer_name": '<script>alert("xss")</script>',
+                "items": [
+                    {
+                        "product_name": "<img src=x onerror=alert(1)>",
+                        "quantity": 1,
+                        "unit_price": 100,
+                        "subtotal": 100,
+                    }
+                ],
+            },
+        )
+        self.assertNotIn("<script>alert", preview["rendered_header"])
+        self.assertIn("&lt;script&gt;alert", preview["rendered_header"])
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", preview["rendered_body"])
+
+    def test_template_api_preview_draft_variables_starter_and_settings_permissions(
+        self,
+    ):
+        """Un usuario con permisos settings.view/settings.update puede usar variables, starter-template y preview-draft."""
+        from datetime import timedelta
+
+        from django.utils import timezone
+        from rest_framework import status
+        from rest_framework.test import APIClient
+
+        from apps.company_info.models import CompanyInfo
+        from apps.subscriptions.models import Plan, Subscription
+        from apps.users.models import CompanyMembership, Role, User, UserRole
+
+        company = CompanyInfo.objects.create(
+            business_name="Plantillas Corp S.A.S.",
+            tax_id="900555666-1",
+            is_active=True,
+        )
+        plan = Plan.objects.create(
+            code="TPL_ENT",
+            name="Plan Plantillas",
+            enabled_modules=["invoices", "settings"],
+        )
+        Subscription.objects.create(
+            company=company,
+            plan=plan,
+            status=Subscription.Status.ACTIVE,
+            end_date=timezone.now() + timedelta(days=30),
+        )
+        role = Role.objects.create(
+            role_name="config_templates_role",
+            permissions={"settings.view": True, "settings.update": True},
+        )
+        user = User.objects.create_user(
+            username="tpl_admin",
+            password="TplPass123!",
+            email="tpl_admin@example.com",
+            document_number="44332211",
+        )
+        UserRole.objects.create(user=user, role=role)
+        CompanyMembership.objects.create(
+            user=user,
+            company=company,
+            role=role,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
+
+        client = APIClient()
+        login_res = client.post(
+            "/api/v1/auth/login/",
+            {"email": "tpl_admin@example.com", "password": "TplPass123!"},
+        )
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {login_res.data['data']['access_token']}",
+            HTTP_X_COMPANY_ID=str(company.pk),
+        )
+
+        # 1. /variables/
+        vars_res = client.get("/api/v1/invoice-templates/variables/")
+        self.assertEqual(vars_res.status_code, status.HTTP_200_OK)
+        self.assertGreater(len(vars_res.data["data"]), 0)
+
+        # 2. /starter-template/
+        starter_res = client.get(
+            "/api/v1/invoice-templates/starter-template/?document_type=POS_TICKET"
+        )
+        self.assertEqual(starter_res.status_code, status.HTTP_200_OK)
+        starter = starter_res.data["data"]
+        self.assertEqual(starter["document_type"], "POS_TICKET")
+
+        # 3. /preview-draft/
+        preview_res = client.post(
+            "/api/v1/invoice-templates/preview-draft/",
+            {
+                "document_type": "POS_TICKET",
+                "name": "Borrador POS",
+                "header_content": starter["header_content"],
+                "body_content": starter["body_content"],
+                "footer_content": starter["footer_content"],
+            },
+            format="json",
+        )
+        self.assertEqual(preview_res.status_code, status.HTTP_200_OK)
+        self.assertIn("Plantillas Corp S.A.S.", preview_res.data["data"]["full_html"])
+
+        # 4. Crear plantilla con settings.update
+        create_res = client.post(
+            "/api/v1/invoice-templates/",
+            {
+                "name": "POS Oficial",
+                "document_type": "POS_TICKET",
+                "header_content": starter["header_content"],
+                "body_content": starter["body_content"],
+                "footer_content": starter["footer_content"],
+                "is_default": True,
+            },
+            format="json",
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        self.assertIs(create_res.data["data"]["is_global"], False)
+
+        # 5. Aislamiento IDOR multi-tenant: otra empresa no puede mutar la plantilla de company ni una global
+        other_company = CompanyInfo.objects.create(
+            business_name="Otra Empresa S.A.S.",
+            tax_id="900777888-2",
+            is_active=True,
+        )
+        Subscription.objects.create(
+            company=other_company,
+            plan=plan,
+            status=Subscription.Status.ACTIVE,
+            end_date=timezone.now() + timedelta(days=30),
+        )
+        other_user = User.objects.create_user(
+            username="tpl_other",
+            password="OtherPass123!",
+            email="tpl_other@example.com",
+            document_number="99112233",
+        )
+        UserRole.objects.create(user=other_user, role=role)
+        CompanyMembership.objects.create(
+            user=other_user,
+            company=other_company,
+            role=role,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
+        other_client = APIClient()
+        other_login = other_client.post(
+            "/api/v1/auth/login/",
+            {"email": "tpl_other@example.com", "password": "OtherPass123!"},
+        )
+        other_client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {other_login.data['data']['access_token']}",
+            HTTP_X_COMPANY_ID=str(other_company.pk),
+        )
+        tpl_id = create_res.data["data"]["id"]
+        self.assertEqual(
+            other_client.patch(
+                f"/api/v1/invoice-templates/{tpl_id}/",
+                {"name": "Robada"},
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            other_client.delete(f"/api/v1/invoice-templates/{tpl_id}/").status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        global_tpl = InvoiceTemplate.objects.create(
+            company=None,
+            name="Global Base",
+            document_type=InvoiceTemplate.DocumentType.POS_TICKET,
+            is_active=True,
+        )
+        self.assertEqual(
+            other_client.patch(
+                f"/api/v1/invoice-templates/{global_tpl.pk}/",
+                {"name": "Global Mutada"},
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )

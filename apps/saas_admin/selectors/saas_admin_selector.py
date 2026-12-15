@@ -117,7 +117,15 @@ class SaaSAdminSelector:
             .order_by("-payment_date")[:10]
         )
 
-        active_members_count = company.memberships.filter(is_active=True).count()
+        active_members_count = company.memberships.filter(
+            is_active=True, status="ACTIVE"
+        ).count()
+
+        from apps.subscriptions.selectors.subscription_selector import (
+            SubscriptionSelector,
+        )
+
+        usage_metrics = SubscriptionSelector.get_company_usage_metrics(company)
 
         return {
             "company": company,
@@ -125,6 +133,49 @@ class SaaSAdminSelector:
             "all_subscriptions": subs,
             "recent_payments": list(payments_qs),
             "active_members_count": active_members_count,
+            "usage_metrics": usage_metrics,
+        }
+
+    @classmethod
+    def get_tenant_activity(cls, company_id: int, limit: int = 40) -> dict[str, Any]:
+        """
+        Retorna la actividad de auditoría reciente y métricas de uso de una empresa.
+        """
+        company = CompanyInfo.objects.filter(id_company=company_id).first()
+        if not company:
+            raise TenantNotFoundException()
+
+        from apps.core.models.audit_log import AuditLog
+        from apps.subscriptions.selectors.subscription_selector import (
+            SubscriptionSelector,
+        )
+
+        logs_qs = (
+            AuditLog.objects.filter(company=company)
+            .select_related("user")
+            .order_by("-created_at")[:limit]
+        )
+
+        logs_data = [
+            {
+                "id_audit": log.pk,
+                "method": log.method,
+                "path": log.path,
+                "status_code": log.status_code,
+                "ip_address": log.ip_address,
+                "created_at": log.created_at.isoformat() if log.created_at else None,
+                "actor_email": log.user.email if log.user else None,
+                "actor_username": log.user.username if log.user else "Sistema",
+                "payload": log.payload,
+            }
+            for log in logs_qs
+        ]
+
+        return {
+            "company_id": company.id_company,
+            "business_name": company.business_name,
+            "usage_metrics": SubscriptionSelector.get_company_usage_metrics(company),
+            "logs": logs_data,
         }
 
     @classmethod

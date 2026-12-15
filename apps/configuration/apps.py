@@ -9,3 +9,6 @@ class ConfigurationConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "apps.configuration"
     verbose_name = "Configuración Global"
+
+    def ready(self):
+        import apps.configuration.signals  # noqa: F401

@@ -2,6 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from apps.users.views.auth_view import (
+    AuthActivateAccountView,
     AuthLoginView,
     AuthLogoutView,
     AuthRefreshView,
@@ -59,6 +60,11 @@ urlpatterns = [
         "auth/logout/",
         AuthLogoutView.as_view(),
         name="auth-logout",
+    ),
+    path(
+        "auth/activate-account/",
+        AuthActivateAccountView.as_view(),
+        name="auth-activate-account",
     ),
     path(
         "security/context/",

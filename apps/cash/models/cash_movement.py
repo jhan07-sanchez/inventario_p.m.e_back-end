@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.cash.models.cash_session import CashSession
 from apps.cash.models.payment import Payment
@@ -70,6 +71,8 @@ class CashMovement(ActiveModel):
         default="",
         verbose_name="Descripción",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "cash_movements"

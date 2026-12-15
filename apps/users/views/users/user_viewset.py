@@ -74,7 +74,7 @@ class UserViewSet(BaseViewSet):
         Obtiene el queryset de usuarios desde la capa
         de Selectors aislado por tenant.
         """
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
         qs = UserSelector.get_users(company_id=company_id)
         return self.isolate_queryset(qs)
 
@@ -188,9 +188,10 @@ class UserViewSet(BaseViewSet):
         Crea un nuevo usuario.
         """
 
+        company_id = self.get_company_id(request)
         if "roles" in request.data:
             if not PermissionService.user_has_permission(
-                request.user, "user_roles.create"
+                request.user, "user_roles.create", company_id=company_id
             ):
                 raise PermissionDenied(
                     detail="No tiene permisos para asignar roles.",
@@ -200,7 +201,6 @@ class UserViewSet(BaseViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        company_id = getattr(request, "company_id", None)
         if not company_id:
             return self.error_response(
                 message="Se requiere una empresa activa para crear usuarios.",
@@ -227,9 +227,10 @@ class UserViewSet(BaseViewSet):
         Actualiza completamente un usuario.
         """
 
+        company_id = self.get_company_id(request)
         if "roles" in request.data:
             if not PermissionService.user_has_permission(
-                request.user, "user_roles.update"
+                request.user, "user_roles.update", company_id=company_id
             ):
                 raise PermissionDenied(
                     detail="No tiene permisos para actualizar roles.",
@@ -243,8 +244,6 @@ class UserViewSet(BaseViewSet):
             data=request.data,
         )
         serializer.is_valid(raise_exception=True)
-
-        company_id = getattr(request, "company_id", None)
 
         update_user = UserService.update_user(
             user=user,
@@ -266,9 +265,10 @@ class UserViewSet(BaseViewSet):
         Actualizar parcialmente un usuario.
         """
 
+        company_id = self.get_company_id(request)
         if "roles" in request.data:
             if not PermissionService.user_has_permission(
-                request.user, "user_roles.update"
+                request.user, "user_roles.update", company_id=company_id
             ):
                 raise PermissionDenied(
                     detail="No tiene permisos para actualizar roles.",
@@ -283,8 +283,6 @@ class UserViewSet(BaseViewSet):
             partial=True,
         )
         serializer.is_valid(raise_exception=True)
-
-        company_id = getattr(request, "company_id", None)
 
         update_user = UserService.update_user(
             user=user,
@@ -326,7 +324,12 @@ class UserViewSet(BaseViewSet):
         Restaura un usuario previamente desactivado.
         """
 
-        company_id = getattr(request, "company_id", None)
+        company_id = self.get_company_id(request)
+        if company_id is None and not getattr(request.user, "is_superuser", False):
+            raise PermissionDenied(
+                detail="Se requiere una empresa activa para restaurar usuarios.",
+                code="COMPANY_REQUIRED",
+            )
         user = UserSelector.get_by_id(
             pk,
             include_deleted=True,

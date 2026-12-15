@@ -9,6 +9,7 @@ from rest_framework.test import APIClient
 
 from apps.cash.models.cash_register import CashRegister
 from apps.cash.models.cash_session import CashSession
+from apps.company_info.models import CompanyInfo
 from apps.customers.models.customer import Customer
 from apps.finance.dto.financial_dto import (
     FinancialAccountCreateDTO,
@@ -25,14 +26,20 @@ from apps.invoices.models.invoice import Invoice
 from apps.invoices.models.invoice_template import InvoiceTemplate
 from apps.purchases.models.purchase import Purchase
 from apps.sales.models.sale import Sale
+from apps.subscriptions.models import Plan
+from apps.subscriptions.services.subscription_service import SubscriptionService
 from apps.suppliers.models.supplier import Supplier
-from apps.users.models import Role, User, UserRole
+from apps.users.models import CompanyMembership, Role, User, UserRole
 
 
 class FinanceDashboardTests(TestCase):
     def setUp(self):
         cache.clear()
         self.client = APIClient()
+        self.company = CompanyInfo.objects.create(
+            business_name="Finanzas Dashboard S.A.S.",
+            tax_id="900111010-1",
+        )
 
         self.user = User.objects.create_user(
             username="analista_financiero",
@@ -49,11 +56,34 @@ class FinanceDashboardTests(TestCase):
             },
         )
         UserRole.objects.create(user=self.user, role=self.role)
+        CompanyMembership.objects.create(
+            user=self.user,
+            company=self.company,
+            role=self.role,
+            is_owner=True,
+            is_active=True,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
+        self.plan = Plan.objects.create(
+            code="FIN_DASH_FULL",
+            name="Plan Dashboard Financiero",
+            price=Decimal("0.00"),
+            billing_cycle=Plan.BillingCycle.MONTHLY,
+            max_users=10,
+            max_products=1000,
+            max_invoices_per_month=1000,
+            enabled_modules=["finance", "cash", "sales", "purchases", "invoices"],
+            is_active=True,
+        )
+        SubscriptionService.assign_or_renew_plan(
+            self.company, self.plan, duration_days=365
+        )
         self.client.force_authenticate(user=self.user)
 
         # 1. Crear cuentas financieras (Banco y Caja)
         self.bank_account = FinancialAccountService.create_account(
             FinancialAccountCreateDTO(
+                company_id=self.company.pk,
                 name="Bancolombia Tesorería",
                 account_type=FinancialAccount.AccountType.BANK,
                 initial_balance=Decimal("10000000.00"),
@@ -61,6 +91,7 @@ class FinanceDashboardTests(TestCase):
         )
         self.cash_account = FinancialAccountService.create_account(
             FinancialAccountCreateDTO(
+                company_id=self.company.pk,
                 name="Caja Fuerte Oficina",
                 account_type=FinancialAccount.AccountType.CASH,
                 initial_balance=Decimal("2000000.00"),
@@ -106,8 +137,11 @@ class FinanceDashboardTests(TestCase):
         )
 
         # 4. Crear caja registradora abierta de punto de venta (efectivo en gavetas)
-        self.register = CashRegister.objects.create(name="Caja POS 1")
+        self.register = CashRegister.objects.create(
+            company=self.company, name="Caja POS 1"
+        )
         CashSession.objects.create(
+            company=self.company,
             cash_register=self.register,
             user=self.user,
             opening_balance=Decimal("100000.00"),
@@ -117,10 +151,12 @@ class FinanceDashboardTests(TestCase):
 
         # 5. Crear una compra pendiente (cuenta por pagar)
         self.supplier = Supplier.objects.create(
+            company=self.company,
             document_number="900999888",
             business_name="Proveedor Mayorista",
         )
         Purchase.objects.create(
+            company=self.company,
             supplier=self.supplier,
             status=Purchase.Status.PENDING,
             total=Decimal("800000.00"),
@@ -128,11 +164,13 @@ class FinanceDashboardTests(TestCase):
 
         # 6. Crear una factura de venta emitida (cuenta por cobrar)
         self.customer = Customer.objects.create(
+            company=self.company,
             document_number="12345678",
             first_name="Carlos",
             last_name="Gómez",
         )
         self.sale = Sale.objects.create(
+            company=self.company,
             sale_number="VEN-0001",
             customer=self.customer,
             user=self.user,
@@ -140,12 +178,14 @@ class FinanceDashboardTests(TestCase):
             status=Sale.SaleStatus.PENDING,
         )
         self.template = InvoiceTemplate.objects.create(
+            company=self.company,
             name="Plantilla Estándar",
             document_type=InvoiceTemplate.DocumentType.SALE_INVOICE,
             header_content="Encabezado",
             footer_content="Pie",
         )
         Invoice.objects.create(
+            company=self.company,
             invoice_number="FAC-0001",
             document_type=Invoice.DocumentType.SALE_INVOICE,
             status=Invoice.Status.ISSUED,
@@ -155,7 +195,9 @@ class FinanceDashboardTests(TestCase):
         )
 
     def test_dashboard_metrics_calculation(self):
-        metrics = FinanceDashboardSelector.get_dashboard_metrics()
+        metrics = FinanceDashboardSelector.get_dashboard_metrics(
+            company_id=self.company.pk
+        )
 
         # Liquidez
         liquidity = metrics["liquidity"]

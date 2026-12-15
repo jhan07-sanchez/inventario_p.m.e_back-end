@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.tenant_model import TenantModel
 
@@ -61,6 +62,8 @@ class Purchase(TenantModel):
         null=True,
         verbose_name="Observaciones",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "purchases"

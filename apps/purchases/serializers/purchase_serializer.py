@@ -64,17 +64,12 @@ class PurchaseListSerializer(serializers.ModelSerializer):
 
     def _get_paid_amount(self, obj):
         if not hasattr(obj, "_cached_paid"):
-            from django.db.models import Sum
-
-            from apps.cash.models.payment import Payment
             from apps.purchases.selectors.purchase_selector import PurchaseSelector
 
-            total = Payment.objects.filter(
-                PurchaseSelector.get_purchase_payment_filter(obj.id_purchase),
-                status=Payment.PaymentStatus.COMPLETED,
-                is_active=True,
-            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-            obj._cached_paid = total
+            obj._cached_paid = PurchaseSelector.get_purchase_paid_total(
+                obj.id_purchase,
+                company_id=getattr(obj, "company_id", None),
+            )
         return obj._cached_paid
 
     @extend_schema_field(serializers.DecimalField(max_digits=12, decimal_places=2))
@@ -135,17 +130,12 @@ class PurchaseRetrieveSerializer(serializers.ModelSerializer):
 
     def _get_paid_amount(self, obj):
         if not hasattr(obj, "_cached_paid"):
-            from django.db.models import Sum
-
-            from apps.cash.models.payment import Payment
             from apps.purchases.selectors.purchase_selector import PurchaseSelector
 
-            total = Payment.objects.filter(
-                PurchaseSelector.get_purchase_payment_filter(obj.id_purchase),
-                status=Payment.PaymentStatus.COMPLETED,
-                is_active=True,
-            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-            obj._cached_paid = total
+            obj._cached_paid = PurchaseSelector.get_purchase_paid_total(
+                obj.id_purchase,
+                company_id=getattr(obj, "company_id", None),
+            )
         return obj._cached_paid
 
     @extend_schema_field(serializers.DecimalField(max_digits=12, decimal_places=2))
@@ -177,7 +167,10 @@ class PurchaseRetrieveSerializer(serializers.ModelSerializer):
         from apps.purchases.selectors.purchase_selector import PurchaseSelector
 
         payments = Payment.objects.filter(
-            PurchaseSelector.get_purchase_payment_filter(obj.id_purchase),
+            PurchaseSelector.get_purchase_payment_filter(
+                obj.id_purchase,
+                company_id=getattr(obj, "company_id", None),
+            ),
             is_active=True,
         ).order_by("-created_at")
 
@@ -276,10 +269,37 @@ class PurchasePaySerializer(serializers.Serializer):
         choices=PaymentMethod.choices, default=PaymentMethod.CASH
     )
     cash_session_id = serializers.IntegerField(
-        required=False, allow_null=True, default=None
+        required=False, allow_null=True, default=None, min_value=1
     )
-    reference = serializers.CharField(required=False, allow_blank=True, default="")
+    financial_account_id = serializers.IntegerField(
+        required=False, allow_null=True, default=None, min_value=1
+    )
+    reference = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=100
+    )
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_payment_method(self, value: str) -> str:
+        if value == PaymentMethod.CREDIT:
+            raise serializers.ValidationError(
+                "El método de pago 'Crédito' no es válido para registrar un pago o abono a proveedor."
+            )
+        return value
+
+    def validate(self, attrs):
+        payment_method = attrs.get("payment_method", PaymentMethod.CASH)
+        if PaymentMethod.is_cash(payment_method):
+            attrs["financial_account_id"] = None
+        elif not attrs.get("financial_account_id"):
+            raise serializers.ValidationError(
+                {
+                    "financial_account_id": (
+                        "Debe seleccionar una cuenta financiera (Banco/Tesorería) "
+                        "para registrar pagos no realizados en efectivo."
+                    )
+                }
+            )
+        return attrs
 
     def to_dto(self) -> PurchasePayDTO:
         return PurchasePayDTO(
@@ -288,6 +308,7 @@ class PurchasePaySerializer(serializers.Serializer):
                 "payment_method", PaymentMethod.CASH
             ),
             cash_session_id=self.validated_data.get("cash_session_id"),
-            reference=self.validated_data.get("reference", ""),
-            notes=self.validated_data.get("notes", ""),
+            financial_account_id=self.validated_data.get("financial_account_id"),
+            reference=(self.validated_data.get("reference") or "").strip(),
+            notes=(self.validated_data.get("notes") or "").strip(),
         )

@@ -2,6 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 
@@ -157,6 +158,8 @@ class CompanyInfo(ActiveModel):
         verbose_name="Pie de Ticket",
         help_text="Texto que aparece al final del ticket POS.",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "company_info"

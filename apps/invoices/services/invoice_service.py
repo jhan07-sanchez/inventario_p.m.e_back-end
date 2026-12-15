@@ -12,6 +12,7 @@ from apps.core.exceptions.custom_exceptions import (
     ProductInactiveException,
 )
 from apps.core.services.base_service import BaseService
+from apps.core.tenant import ensure_belongs_to_company
 from apps.invoices.dto.invoice_dto import InvoiceCreateDTO, InvoiceUpdateDTO
 from apps.invoices.models import Invoice, InvoiceItem, InvoiceTemplate
 from apps.products.models import Product
@@ -29,7 +30,10 @@ class InvoiceService(BaseService[Invoice]):
 
     @staticmethod
     @transaction.atomic
-    def create_invoice(dto: InvoiceCreateDTO) -> Invoice:
+    def create_invoice(
+        dto: InvoiceCreateDTO,
+        company_id: int | None = None,
+    ) -> Invoice:
         purchase, sale = InvoiceService._resolve_origin(dto)
 
         # Validar plantilla
@@ -45,32 +49,71 @@ class InvoiceService(BaseService[Invoice]):
         if not dto.items:
             raise InvoiceHasNoItemsException()
 
-        # Determinar contexto de empresa (Tenant)
-        company_id = None
-        if sale and getattr(sale, "company_id", None):
-            company_id = sale.company_id
-        elif purchase and getattr(purchase, "company_id", None):
-            company_id = purchase.company_id
-        elif template and getattr(template, "company_id", None):
-            company_id = template.company_id
-        if not company_id:
+        # Determinar contexto de empresa (Tenant) sin permitir referencias cruzadas
+        explicit_company_id = (
+            company_id if company_id is not None else getattr(dto, "company_id", None)
+        )
+        if explicit_company_id is not None:
+            if sale is not None:
+                ensure_belongs_to_company(sale, explicit_company_id, label="La venta")
+            if purchase is not None:
+                ensure_belongs_to_company(
+                    purchase, explicit_company_id, label="La compra"
+                )
+
+        resolved_company_id = explicit_company_id
+        if not resolved_company_id:
+            if sale and getattr(sale, "company_id", None):
+                resolved_company_id = sale.company_id
+            elif purchase and getattr(purchase, "company_id", None):
+                resolved_company_id = purchase.company_id
+            elif template and getattr(template, "company_id", None):
+                resolved_company_id = template.company_id
+        if not resolved_company_id:
             from apps.core.context import get_current_company_id
 
-            company_id = get_current_company_id()
+            resolved_company_id = get_current_company_id()
+
+        if (
+            resolved_company_id is not None
+            and getattr(template, "company_id", None) is not None
+        ):
+            ensure_belongs_to_company(
+                template, resolved_company_id, label="La plantilla de factura"
+            )
+
+        company_id = resolved_company_id
+
+        if company_id and dto.document_type != Invoice.DocumentType.POS_TICKET:
+            from apps.subscriptions.services.company_entitlement_service import (
+                CompanyEntitlementService,
+            )
+
+            CompanyEntitlementService.enforce_quota(company_id, "invoices")
 
         # Chequear unicidad manual por race conditions dentro de la empresa
         inv_check = Invoice.objects.filter(invoice_number=dto.invoice_number)
         if company_id:
             inv_check = inv_check.filter(company_id=company_id)
+        else:
+            inv_check = inv_check.filter(company__isnull=True)
         if inv_check.exists():
             raise ValidationError("El número de factura ya existe.")
 
-        # Obtener datos de la empresa activos (usa selector cacheado)
+        # Obtener datos de la empresa activos y parámetros de facturación
         from apps.company_info.selectors.company_info_selector import (
             CompanyInfoSelector,
         )
+        from apps.configuration.services.company_parameter_service import (
+            CompanyParameterService,
+        )
+        from apps.configuration.services.monetary_service import MonetaryService
 
         company = CompanyInfoSelector.get_current(company_id=company_id)
+        inv_cfg = CompanyParameterService.get_company_settings_bundle(
+            company_id,
+            ("INVOICE_NOTES", "INVOICE_FOOTER", "DECIMAL_PLACES", "ROUNDING_MODE"),
+        )
 
         c_name = company.business_name if company else ""
         c_tax_id = company.tax_id if company else ""
@@ -82,6 +125,11 @@ class InvoiceService(BaseService[Invoice]):
             company.receipt_footer
             if company and hasattr(company, "receipt_footer")
             else ""
+        ) or str(inv_cfg.get("INVOICE_FOOTER") or "")
+        effective_notes = (
+            dto.notes
+            if dto.notes and str(dto.notes).strip()
+            else str(inv_cfg.get("INVOICE_NOTES") or "")
         )
 
         # Crear cabecera
@@ -94,7 +142,7 @@ class InvoiceService(BaseService[Invoice]):
             sale=sale,
             issue_date=dto.issue_date or timezone.now().date(),
             due_date=dto.due_date,
-            notes=dto.notes,
+            notes=effective_notes,
             status=Invoice.Status.DRAFT,
             subtotal=Decimal("0.00"),
             discount=Decimal("0.00"),
@@ -115,10 +163,10 @@ class InvoiceService(BaseService[Invoice]):
         total_sum = Decimal("0.00")
 
         product_ids = [item_dto.product_id for item_dto in dto.items]
-        products_by_id = {
-            product.pk: product
-            for product in Product.objects.filter(pk__in=product_ids)
-        }
+        prod_qs = Product.objects.filter(pk__in=product_ids)
+        if company_id is not None:
+            prod_qs = prod_qs.filter(company_id=company_id)
+        products_by_id = {product.pk: product for product in prod_qs}
 
         for item_dto in dto.items:
             product = products_by_id.get(item_dto.product_id)
@@ -172,10 +220,30 @@ class InvoiceService(BaseService[Invoice]):
         if total_sum < Decimal("0.00"):
             raise ValidationError("El total de la factura no puede ser negativo.")
 
-        invoice.subtotal = subtotal_sum
-        invoice.discount = discount_sum
-        invoice.tax = tax_sum
-        invoice.total = total_sum
+        invoice.subtotal = MonetaryService.round_amount(
+            subtotal_sum,
+            company_id=company_id,
+            decimal_places=inv_cfg.get("DECIMAL_PLACES"),
+            rounding_mode=inv_cfg.get("ROUNDING_MODE"),
+        )
+        invoice.discount = MonetaryService.round_amount(
+            discount_sum,
+            company_id=company_id,
+            decimal_places=inv_cfg.get("DECIMAL_PLACES"),
+            rounding_mode=inv_cfg.get("ROUNDING_MODE"),
+        )
+        invoice.tax = MonetaryService.round_amount(
+            tax_sum,
+            company_id=company_id,
+            decimal_places=inv_cfg.get("DECIMAL_PLACES"),
+            rounding_mode=inv_cfg.get("ROUNDING_MODE"),
+        )
+        invoice.total = MonetaryService.round_amount(
+            total_sum,
+            company_id=company_id,
+            decimal_places=inv_cfg.get("DECIMAL_PLACES"),
+            rounding_mode=inv_cfg.get("ROUNDING_MODE"),
+        )
         invoice.save(
             update_fields=["subtotal", "discount", "tax", "total", "updated_at"]
         )
@@ -227,6 +295,7 @@ class InvoiceService(BaseService[Invoice]):
     @staticmethod
     @transaction.atomic
     def update_invoice(invoice: Invoice, dto: InvoiceUpdateDTO) -> Invoice:
+        invoice = Invoice.objects.select_for_update(of=("self",)).get(pk=invoice.pk)
         if invoice.status != Invoice.Status.DRAFT:
             raise InvalidInvoiceStateException(
                 "Solo se pueden actualizar facturas en estado Borrador (DRAFT)."
@@ -248,6 +317,7 @@ class InvoiceService(BaseService[Invoice]):
         """
         Transita de DRAFT a ISSUED.
         """
+        invoice = Invoice.objects.select_for_update(of=("self",)).get(pk=invoice.pk)
         if invoice.status != Invoice.Status.DRAFT:
             raise InvalidInvoiceTransitionException(
                 "Solo las facturas en Borrador pueden ser emitidas."
@@ -262,10 +332,22 @@ class InvoiceService(BaseService[Invoice]):
 
     @staticmethod
     @transaction.atomic
-    def cancel_invoice(invoice: Invoice) -> Invoice:
+    def cancel_invoice(
+        invoice: Invoice,
+        *,
+        reason: str = "",
+        allow_sale_linked: bool = False,
+    ) -> Invoice:
         """
         Transita una factura emitida a CANCELLED.
+        Si la factura pertenece a una venta completada, impide la anulación aislada
+        salvo cuando es coordinada por SaleService (`allow_sale_linked=True`).
         """
+        invoice = (
+            Invoice.objects.select_for_update(of=("self",))
+            .select_related("sale")
+            .get(pk=invoice.pk)
+        )
         if invoice.status == Invoice.Status.CANCELLED:
             raise InvalidInvoiceTransitionException(
                 "La factura ya se encuentra anulada."
@@ -276,18 +358,63 @@ class InvoiceService(BaseService[Invoice]):
                 "Solo las facturas emitidas pueden ser anuladas."
             )
 
+        sale = (
+            Sale.objects.filter(pk=invoice.sale_id).first() if invoice.sale_id else None
+        )
+
+        if (
+            not allow_sale_linked
+            and sale is not None
+            and invoice.sale.status == Sale.SaleStatus.COMPLETED
+        ):
+            raise InvalidInvoiceTransitionException(
+                "No se puede anular directamente un documento vinculado a una venta completada. "
+                "Anule la venta desde el módulo de Ventas para mantener la integridad de inventario, caja y tesorería."
+            )
+
+        update_fields = ["status", "updated_at"]
+        clean_reason = (reason or "").strip()
+        if clean_reason:
+            stamp = timezone.localtime(timezone.now()).strftime("%Y-%m-%d %H:%M")
+            note_line = f"[ANULACIÓN {stamp}]: {clean_reason}"
+            invoice.notes = (
+                f"{invoice.notes}\n{note_line}".strip() if invoice.notes else note_line
+            )
+            update_fields.append("notes")
+            invoice._change_reason = clean_reason[:100]
+
         invoice.status = Invoice.Status.CANCELLED
-        invoice.save(update_fields=["status", "updated_at"])
+        invoice.save(update_fields=update_fields)
         return invoice
 
     @staticmethod
     @transaction.atomic
-    def deactivate_invoice(invoice: Invoice) -> None:
+    def deactivate_invoice(
+        invoice: Invoice,
+        *,
+        allow_sale_linked: bool = False,
+    ) -> None:
         """
-        Borrado lógico de la factura.
+        Borrado lógico de la factura (bloqueado si respalda una venta completada).
         """
+        invoice = (
+            Invoice.objects.select_for_update(of=("self",))
+            .select_related("sale")
+            .get(pk=invoice.pk)
+        )
         if not invoice.is_active:
             raise ValidationError("La factura ya se encuentra desactivada.")
+
+        if (
+            not allow_sale_linked
+            and invoice.status == Invoice.Status.ISSUED
+            and invoice.sale_id is not None
+            and invoice.sale is not None
+            and invoice.sale.status == Sale.SaleStatus.COMPLETED
+        ):
+            raise InvalidInvoiceTransitionException(
+                "No se puede eliminar un documento emitido vinculado a una venta completada."
+            )
 
         InvoiceService().delete(invoice)
 
@@ -297,7 +424,7 @@ class InvoiceService(BaseService[Invoice]):
         """
         Restaura una factura previamente desactivada.
         """
-
+        invoice = Invoice.all_objects.select_for_update(of=("self",)).get(pk=invoice.pk)
         if invoice.is_active:
             return invoice
 

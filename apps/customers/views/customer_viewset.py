@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -109,7 +110,7 @@ class CustomerViewSet(BaseViewSet):
         Las consultas son delegadas al CustomerSelector y aisladas por tenant.
         """
 
-        company_id = getattr(self.request, "company_id", None)
+        company_id = self.get_company_id(self.request)
         qs = CustomerSelector.get_customers(company_id=company_id)
         return self.isolate_queryset(qs)
 
@@ -207,13 +208,24 @@ class CustomerViewSet(BaseViewSet):
 
         try:
             validated_data = dict(serializer.validated_data)
-            company_id = getattr(request, "company_id", None)
+            company_id = self.get_company_id(request)
             if (
                 company_id
                 and "company" not in validated_data
                 and "company_id" not in validated_data
             ):
                 validated_data["company_id"] = company_id
+            elif (
+                not company_id
+                and "company" not in validated_data
+                and "company_id" not in validated_data
+                and not getattr(request.user, "is_superuser", False)
+            ):
+                return self.error_response(
+                    message="Se requiere una empresa activa para crear clientes.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
 
             customer = CustomerService.create_customer(
                 validated_data,
@@ -357,12 +369,10 @@ class CustomerViewSet(BaseViewSet):
         Restaura un cliente previamente desactivado garantizando aislamiento tenant.
         """
 
-        company_id = getattr(request, "company_id", None)
-        customer = CustomerSelector.get_customer_by_id(
-            pk,
-            include_deleted=True,
-            company_id=company_id,
+        qs = self.isolate_queryset(
+            CustomerSelector().get_queryset(include_deleted=True)
         )
+        customer = get_object_or_404(qs, pk=pk)
 
         try:
             CustomerService.restore_customer(

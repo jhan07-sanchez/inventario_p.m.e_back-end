@@ -3,6 +3,13 @@ from typing import Optional
 from django.contrib.auth import get_user_model
 from django.db.models import Q, QuerySet
 
+from apps.core.security.services.permission_service import PermissionService
+from apps.saas_admin.constants import (
+    PROFILE_ROLE_MAPPING,
+    SAAS_PERMISSION_CATALOG,
+    resolve_profile_from_role_name,
+)
+
 User = get_user_model()
 
 
@@ -70,45 +77,56 @@ class SaaSTeamSelector:
     @classmethod
     def get_available_roles(cls) -> list[dict]:
         """
-        Retorna el catálogo de perfiles funcionales definidos para el equipo interno.
+        Retorna el catálogo canónico de perfiles funcionales definidos para el equipo interno.
         """
         return [
             {
-                "code": "SUPERADMIN",
-                "label": "Propietario / Superadministrador",
-                "description": "Control global de la plataforma, gestión de equipo, suscripciones y seguridad.",
-                "permissions": ["*"],
-            },
-            {
-                "code": "SUPPORT",
-                "label": "Soporte Técnico",
-                "description": "Atención de incidencias, impersonación autorizada de empresas y diagnóstico.",
-                "permissions": [
-                    "saas.dashboard.view",
-                    "saas.tenants.view",
-                    "saas.tenants.impersonate",
-                    "saas.versions.view",
-                ],
-            },
-            {
-                "code": "SALES",
-                "label": "Ventas y Comercial",
-                "description": "Gestión comercial, seguimiento de oportunidades y extensión de pruebas.",
-                "permissions": [
-                    "saas.dashboard.view",
-                    "saas.tenants.view",
-                    "saas.tenants.extend_trial",
-                ],
-            },
-            {
-                "code": "FINANCE",
-                "label": "Finanzas SaaS",
-                "description": "Consulta de recaudación, planes, facturación y métricas financieras.",
-                "permissions": [
-                    "saas.dashboard.view",
-                    "saas.tenants.view",
-                    "saas.finance.view",
-                    "saas.metrics.view",
-                ],
-            },
+                "code": code,
+                "label": cfg["label"],
+                "description": cfg["description"],
+                "permissions": list(cfg["permissions"].keys()),
+            }
+            for code, cfg in PROFILE_ROLE_MAPPING.items()
         ]
+
+    @classmethod
+    def get_self_profile_context(cls, user: User) -> dict:
+        """
+        Retorna la identidad administrativa SaaS y los permisos efectivos del usuario actual.
+        """
+        profile = "SUPERADMIN" if user.is_superuser else "STAFF"
+        role_display = (
+            "Propietario / Superadministrador"
+            if user.is_superuser
+            else "Personal Interno"
+        )
+
+        if not user.is_superuser:
+            ur = (
+                user.user_roles.filter(role__company__isnull=True, role__is_active=True)
+                .select_related("role")
+                .first()
+            )
+            if ur and ur.role:
+                role_display = ur.role.role_name
+                profile = resolve_profile_from_role_name(ur.role.role_name)
+
+        effective = PermissionService.get_effective_permissions(user, company_id=None)
+        saas_perms = {
+            code: bool(granted)
+            for code, granted in effective.items()
+            if code.startswith("saas.")
+        }
+
+        return {
+            "id_user": user.id_user,
+            "username": user.username,
+            "email": user.email,
+            "full_name": user.get_full_name() or user.username,
+            "is_staff": bool(user.is_staff),
+            "is_superuser": bool(user.is_superuser),
+            "saas_profile": profile,
+            "role_display": role_display,
+            "permissions": saas_perms,
+            "permission_catalog": list(SAAS_PERMISSION_CATALOG),
+        }

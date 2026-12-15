@@ -58,19 +58,23 @@ class FinancialTransferViewSet(BaseViewSet):
         return [permission() for permission in classes]
 
     def get_queryset(self):
-        company_id = getattr(
-            self.request, "company_id", None
-        ) or self.request.query_params.get("company_id")
+        company_id = self.get_company_id(self.request)
         source_id = self.request.query_params.get("source_account_id")
         dest_id = self.request.query_params.get("destination_account_id")
         status_param = self.request.query_params.get("status")
         start_date = self.request.query_params.get("start_date")
         end_date = self.request.query_params.get("end_date")
 
+        def _parse_int(val):
+            try:
+                return int(val) if val is not None else None
+            except (TypeError, ValueError):
+                return -1
+
         qs = FinancialTransferSelector.get_transfers(
             company_id=int(company_id) if company_id else None,
-            source_account_id=int(source_id) if source_id else None,
-            destination_account_id=int(dest_id) if dest_id else None,
+            source_account_id=_parse_int(source_id),
+            destination_account_id=_parse_int(dest_id),
             status=status_param,
             start_date=start_date,
             end_date=end_date,
@@ -113,48 +117,66 @@ class FinancialTransferViewSet(BaseViewSet):
 
     @finance_transfer_create_schema
     def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        def _execute():
+            company_id = self.get_company_id(request)
+            if company_id is None and not getattr(request.user, "is_superuser", False):
+                return self.error_response(
+                    message="Se requiere una empresa activa para ejecutar transferencias financieras.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
 
-        try:
-            transfer = FinancialTransferService.execute_transfer(
-                serializer.to_dto(),
-                user=request.user,
-                company_id=getattr(request, "company_id", None),
-            )
-            output = FinancialTransferListSerializer(transfer).data
-            return self.success_response(
-                message="Transferencia entre cuentas ejecutada exitosamente.",
-                code="FINANCIAL_TRANSFER_EXECUTED",
-                data=output,
-                status_code=status.HTTP_201_CREATED,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(
-                e, message="Error al ejecutar transferencia entre cuentas."
-            )
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            try:
+                transfer = FinancialTransferService.execute_transfer(
+                    serializer.to_dto(),
+                    user=request.user,
+                    company_id=company_id,
+                )
+                output = FinancialTransferListSerializer(transfer).data
+                return self.success_response(
+                    message="Transferencia entre cuentas ejecutada exitosamente.",
+                    code="FINANCIAL_TRANSFER_EXECUTED",
+                    data=output,
+                    status_code=status.HTTP_201_CREATED,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(
+                    e, message="Error al ejecutar transferencia entre cuentas."
+                )
+
+        return self.run_idempotent(request, "finance.transfer.create", _execute)
 
     @finance_transfer_cancel_schema
     @action(detail=True, methods=["post"], url_path="cancel")
     def cancel(self, request, pk=None):
         transfer = self.get_object()
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
 
-        try:
-            cancelled_transfer = FinancialTransferService.cancel_transfer(
-                transfer_id=transfer.pk,
-                reason=serializer.validated_data["reason"],
-                user=request.user,
-            )
-            output = FinancialTransferListSerializer(cancelled_transfer).data
-            return self.success_response(
-                message="Transferencia cancelada y fondos restaurados.",
-                code="FINANCIAL_TRANSFER_CANCELLED",
-                data=output,
-                status_code=status.HTTP_200_OK,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(
-                e, message="Error al cancelar transferencia."
-            )
+        def _execute():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            try:
+                cancelled_transfer = FinancialTransferService.cancel_transfer(
+                    transfer_id=transfer.pk,
+                    reason=serializer.validated_data["reason"],
+                    user=request.user,
+                    company_id=self.get_company_id(request),
+                )
+                output = FinancialTransferListSerializer(cancelled_transfer).data
+                return self.success_response(
+                    message="Transferencia cancelada y fondos restaurados.",
+                    code="FINANCIAL_TRANSFER_CANCELLED",
+                    data=output,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(
+                    e, message="Error al cancelar transferencia."
+                )
+
+        return self.run_idempotent(
+            request, f"finance.transfer.cancel.{transfer.pk}", _execute
+        )

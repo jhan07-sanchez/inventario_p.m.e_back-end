@@ -1,8 +1,9 @@
-from typing import Optional
+from typing import Any, Optional
 
 TRUE_VALUES = {
     "true",
     "1",
+    "t",
     "yes",
     "y",
     "on",
@@ -11,40 +12,37 @@ TRUE_VALUES = {
 FALSE_VALUES = {
     "false",
     "0",
+    "f",
     "no",
     "n",
     "off",
 }
 
 
-def parse_bool(value: str | None) -> Optional[bool]:
+def parse_bool(value: Any) -> Optional[bool]:
     """
-    Convierte un parámetro recibido desde la URL
-    en un valor booleano.
-
-    Ejemplos:
-
-    ?is_active=true
-    ?is_active=false
-    ?is_active=1
-    ?is_active=0
-
-    Retorna:
-
-        True
-        False
-        None
+    Convierte un parámetro booleano recibido desde URL o JSON
+    en un valor booleano nativo (True, False o None).
     """
 
     if value is None:
         return None
 
-    value = value.strip().lower()
+    if isinstance(value, bool):
+        return value
 
-    if value in TRUE_VALUES:
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+
+    if not isinstance(value, str):
+        return None
+
+    normalized = value.strip().lower()
+
+    if normalized in TRUE_VALUES:
         return True
 
-    if value in FALSE_VALUES:
+    if normalized in FALSE_VALUES:
         return False
 
     return None

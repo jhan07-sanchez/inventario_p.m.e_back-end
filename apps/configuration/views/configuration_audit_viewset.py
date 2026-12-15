@@ -5,6 +5,7 @@ from apps.configuration.docs import (
     configuration_audit_detail_schema,
     configuration_audit_list_schema,
 )
+from apps.configuration.models import ConfigurationAudit
 from apps.configuration.selectors import ConfigurationAuditSelector
 from apps.configuration.serializers import ConfigurationAuditSerializer
 from apps.core.security import HasPermission
@@ -14,20 +15,37 @@ from apps.users.permissions import IsAuthenticatedAndActive
 
 class ConfigurationAuditViewSet(BaseReadOnlyViewSet):
     """
-    ViewSet de solo lectura para consultar el historial de cambios.
+    ViewSet de solo lectura para consultar el historial de cambios de configuración,
+    estrictamente aislado por empresa activa (Multi-Tenant).
     No permite crear, editar ni borrar registros manualmente.
     """
 
+    queryset = ConfigurationAudit.objects.none()
     permission_classes = [IsAuthenticatedAndActive, HasPermission("settings.view")]
 
     # Filtros y búsquedas para el frontend
     filter_backends = [SearchFilter, OrderingFilter, DjangoFilterBackend]
     search_fields = ["parameter_key", "user__first_name", "user__last_name", "reason"]
-    filterset_fields = ["action", "parameter"]
-    ordering_fields = ["created_at"]
+    filterset_fields = ["action", "parameter", "parameter_key"]
+    ordering_fields = ["created_at", "parameter_key", "action"]
 
     def get_queryset(self):
-        return ConfigurationAuditSelector.get_audits()
+        company_id = self.get_company_id(self.request)
+        is_superuser = bool(getattr(self.request.user, "is_superuser", False))
+
+        if company_id is not None:
+            return ConfigurationAuditSelector.get_audits(
+                company_id=company_id,
+                allow_all=False,
+            )
+
+        if is_superuser:
+            return ConfigurationAuditSelector.get_audits(
+                company_id=None,
+                allow_all=True,
+            )
+
+        return ConfigurationAudit.objects.none()
 
     def get_serializer_class(self):
         return ConfigurationAuditSerializer

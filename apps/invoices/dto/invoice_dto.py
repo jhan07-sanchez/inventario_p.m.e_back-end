@@ -30,6 +30,7 @@ class InvoiceCreateDTO:
     tax: Decimal = Decimal("0.00")
     notes: Optional[str] = None
     items: list[InvoiceItemCreateDTO] = None
+    company_id: Optional[int] = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -25,11 +25,12 @@ class IsSaaSSuperuser(BasePermission):
 
 class IsSaaSAdmin(BasePermission):
     """
-    Permiso para usuarios con acceso al panel de administración SaaS:
+    Permiso base para acceso al panel de administración SaaS:
     - Superadministradores (acceso completo).
-    - Personal interno autorizado (is_staff=True con rol global o permiso SaaS).
+    - Personal interno autorizado (is_staff=True con rol global SaaS activo y
+      al menos un permiso efectivo 'saas.*').
 
-    Deniega terminantemente a usuarios empresariales o clientes del ERP.
+    Deniega terminantemente a usuarios empresariales o clientes del ERP (Fail-Secure).
     """
 
     message = "Acceso denegado. Se requieren privilegios de administración SaaS."
@@ -50,10 +51,15 @@ class IsSaaSAdmin(BasePermission):
         if user.is_superuser:
             return True
 
-        # Personal interno: is_staff=True
-        # Verificamos que no sea un usuario exclusivo de empresa cliente intentando entrar
+        # Personal interno: is_staff=True debe poseer rol global activo y permiso saas.*
         if user.is_staff:
-            return True
+            has_global_role = user.user_roles.filter(
+                role__company__isnull=True,
+                role__is_active=True,
+            ).exists()
+            if not has_global_role:
+                return False
+            return PermissionService.has_any_saas_permission(user)
 
         return False
 
@@ -62,7 +68,7 @@ def HasSaaSPermission(permission_code: str):
     """
     Factory que genera una clase dinámica de permiso para una operación administrativa específica.
     Superusuarios siempre tienen acceso concedido.
-    Personal interno debe tener concedido el código de permiso en sus roles de sistema.
+    Personal interno debe tener rol global activo y el código de permiso SaaS concedido.
     """
 
     class DynamicSaaSPermission(BasePermission):
@@ -81,6 +87,12 @@ def HasSaaSPermission(permission_code: str):
             if not user.is_staff:
                 return False
 
+            if not user.user_roles.filter(
+                role__company__isnull=True,
+                role__is_active=True,
+            ).exists():
+                return False
+
             # Validar permiso a nivel de sistema (company_id=None)
             return PermissionService.user_has_permission(
                 user=user,
@@ -92,3 +104,41 @@ def HasSaaSPermission(permission_code: str):
         f"HasSaaSPermission_{permission_code.replace('.', '_')}"
     )
     return DynamicSaaSPermission
+
+
+def HasAnySaaSPermission(*permission_codes: str):
+    """
+    Factory que autoriza si el personal interno SaaS posee al menos uno de los códigos indicados.
+    """
+
+    class DynamicAnySaaSPermission(BasePermission):
+        message = "Acceso denegado. No posee permisos suficientes para esta operación."
+
+        def has_permission(self, request, view):
+            user = getattr(request, "user", None)
+            if not (user and user.is_authenticated and user.is_active):
+                return False
+
+            if user.is_superuser:
+                return True
+
+            if not user.is_staff:
+                return False
+
+            if not user.user_roles.filter(
+                role__company__isnull=True,
+                role__is_active=True,
+            ).exists():
+                return False
+
+            return any(
+                PermissionService.user_has_permission(
+                    user=user,
+                    permission_code=code,
+                    company_id=None,
+                )
+                for code in permission_codes
+            )
+
+    DynamicAnySaaSPermission.__name__ = "HasAnySaaSPermission"
+    return DynamicAnySaaSPermission

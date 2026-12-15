@@ -8,51 +8,11 @@ from django.db import transaction
 from apps.core.exceptions import BusinessException
 from apps.core.models.audit_log import AuditLog
 from apps.core.security.services.permission_service import PermissionService
+from apps.saas_admin.constants import PROFILE_ROLE_MAPPING
 from apps.users.models import Role, UserRole
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
-
-PROFILE_ROLE_MAPPING = {
-    "SUPERADMIN": {
-        "role_name": "SaaS Superadmin",
-        "description": "Control global de la plataforma SaaS",
-        "permissions": {"*": True},
-        "is_superuser": True,
-    },
-    "SUPPORT": {
-        "role_name": "SaaS Soporte Técnico",
-        "description": "Atención de incidencias e impersonación asistida",
-        "permissions": {
-            "saas.dashboard.view": True,
-            "saas.tenants.view": True,
-            "saas.tenants.impersonate": True,
-            "saas.versions.view": True,
-        },
-        "is_superuser": False,
-    },
-    "SALES": {
-        "role_name": "SaaS Ventas y Comercial",
-        "description": "Gestión comercial y extensión de pruebas",
-        "permissions": {
-            "saas.dashboard.view": True,
-            "saas.tenants.view": True,
-            "saas.tenants.extend_trial": True,
-        },
-        "is_superuser": False,
-    },
-    "FINANCE": {
-        "role_name": "SaaS Finanzas",
-        "description": "Métricas financieras y recaudación de suscripciones",
-        "permissions": {
-            "saas.dashboard.view": True,
-            "saas.tenants.view": True,
-            "saas.finance.view": True,
-            "saas.metrics.view": True,
-        },
-        "is_superuser": False,
-    },
-}
 
 
 class SaaSTeamService:
@@ -62,20 +22,50 @@ class SaaSTeamService:
     """
 
     @classmethod
+    def _ensure_other_active_superuser_exists(cls, target_user: User) -> None:
+        """Impide revocar o desactivar al último superadministrador activo del sistema."""
+        if not getattr(target_user, "is_superuser", False):
+            return
+        other_active = (
+            User.objects.filter(is_superuser=True, is_active=True)
+            .exclude(pk=target_user.pk)
+            .exists()
+        )
+        if not other_active:
+            raise BusinessException(
+                "No puede revocar ni desactivar al único superadministrador activo de la plataforma."
+            )
+
+    @classmethod
     def _get_or_create_saas_role(cls, profile_key: str) -> Optional[Role]:
         config = PROFILE_ROLE_MAPPING.get(profile_key)
         if not config:
             return None
 
-        role, _ = Role.objects.get_or_create(
+        role, created = Role.objects.get_or_create(
             role_name=config["role_name"],
             company=None,
             defaults={
                 "role_description": config["description"],
-                "permissions": config["permissions"],
+                "permissions": dict(config["permissions"]),
                 "is_active": True,
             },
         )
+        if not created:
+            expected_perms = dict(config["permissions"])
+            changed_fields = []
+            if role.permissions != expected_perms:
+                role.permissions = expected_perms
+                changed_fields.append("permissions")
+            if not role.is_active:
+                role.is_active = True
+                changed_fields.append("is_active")
+            if role.role_description != config["description"]:
+                role.role_description = config["description"]
+                changed_fields.append("role_description")
+            if changed_fields:
+                role.save(update_fields=changed_fields)
+                PermissionService.invalidate_user_cache()
         return role
 
     @classmethod
@@ -162,16 +152,13 @@ class SaaSTeamService:
                 code="TEAM_MEMBER_NOT_FOUND",
             )
 
-        # Evitar que el actor se quite sus propios privilegios de superadmin si es el único
-        if member.pk == actor_user.pk and "saas_profile" in data:
-            if data["saas_profile"] != "SUPERADMIN":
-                super_count = User.objects.filter(
-                    is_superuser=True, is_active=True
-                ).count()
-                if super_count <= 1:
-                    raise BusinessException(
-                        "No puede revocar sus propios privilegios de superadministrador siendo el único activo."
-                    )
+        # Evitar revocar o desactivar al último superadministrador activo
+        if "saas_profile" in data and data["saas_profile"].upper() != "SUPERADMIN":
+            cls._ensure_other_active_superuser_exists(member)
+        if "is_active" in data and not data["is_active"]:
+            if member.pk == actor_user.pk:
+                raise BusinessException("No puede desactivar su propia cuenta.")
+            cls._ensure_other_active_superuser_exists(member)
 
         # Actualizar campos básicos
         if "first_name" in data:
@@ -181,8 +168,6 @@ class SaaSTeamService:
         if "phone_number" in data:
             member.phone_number = data["phone_number"].strip()
         if "is_active" in data:
-            if member.pk == actor_user.pk and not data["is_active"]:
-                raise BusinessException("No puede desactivar su propia cuenta.")
             member.is_active = data["is_active"]
         if "password" in data and data["password"]:
             member.set_password(data["password"])
@@ -235,14 +220,18 @@ class SaaSTeamService:
             )
 
         try:
-            member = User.objects.get(pk=user_id)
+            member = User.objects.get(pk=user_id, is_staff=True)
         except User.DoesNotExist:
             raise BusinessException(
-                "Miembro no encontrado.", code="TEAM_MEMBER_NOT_FOUND"
+                "Miembro del equipo no encontrado o no pertenece al staff.",
+                code="TEAM_MEMBER_NOT_FOUND",
             )
 
         if member.pk == actor_user.pk:
             raise BusinessException("No puede desactivar su propia cuenta.")
+
+        if not is_active:
+            cls._ensure_other_active_superuser_exists(member)
 
         member.is_active = is_active
         member.save()

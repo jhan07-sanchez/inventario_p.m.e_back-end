@@ -100,4 +100,5 @@ class PermissionServiceTests(TestCase):
         mock_cache.delete.assert_called_once_with("user_permissions_10")
 
         PermissionService.invalidate_user_cache(user_id=None)
-        mock_cache.clear.assert_called_once()
+        mock_cache.clear.assert_not_called()
+        mock_cache.set.assert_called()

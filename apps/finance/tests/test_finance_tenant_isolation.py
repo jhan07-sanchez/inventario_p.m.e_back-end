@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.company_info.models import CompanyInfo
@@ -101,7 +102,7 @@ class FinanceTenantIsolationTests(TestCase):
             category=self.cat_a,
             movement_type=FinancialMovement.MovementType.INFLOW,
             amount=Decimal("50000.00"),
-            movement_date="2026-11-09",
+            movement_date=timezone.localdate(),
             description="Ingreso por ventas Empresa A",
             status=FinancialMovement.MovementStatus.COMPLETED,
             user=self.user_a,

@@ -1,18 +1,27 @@
 from decimal import Decimal
 
+from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from apps.categories.models.category import Category
+from apps.company_info.models import CompanyInfo
 from apps.products.models.product import Product
-from apps.users.models import Role, User, UserRole
+from apps.subscriptions.models import Plan
+from apps.subscriptions.services.subscription_service import SubscriptionService
+from apps.users.models import CompanyMembership, Role, User, UserRole
 
 
 class ProductViewSetTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
+        self.company = CompanyInfo.objects.create(
+            business_name="Productos Test S.A.S.",
+            tax_id="900111004-1",
+        )
         self.user = User.objects.create_user(
             username="product_admin",
             password="adminpassword123",
@@ -29,6 +38,28 @@ class ProductViewSetTests(TestCase):
             },
         )
         UserRole.objects.create(user=self.user, role=self.role)
+        CompanyMembership.objects.create(
+            user=self.user,
+            company=self.company,
+            role=self.role,
+            is_owner=True,
+            is_active=True,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
+        self.plan = Plan.objects.create(
+            code="PROD_FULL",
+            name="Plan Productos",
+            price=Decimal("0.00"),
+            billing_cycle=Plan.BillingCycle.MONTHLY,
+            max_users=10,
+            max_products=1000,
+            max_invoices_per_month=1000,
+            enabled_modules=["products", "categories", "inventory"],
+            is_active=True,
+        )
+        SubscriptionService.assign_or_renew_plan(
+            self.company, self.plan, duration_days=365
+        )
 
         login_res = self.client.post(
             reverse("auth-login"),
@@ -37,8 +68,13 @@ class ProductViewSetTests(TestCase):
         token = login_res.data["data"]["access_token"]
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
-        self.category = Category.objects.create(name="Tornillería", is_active=True)
+        self.category = Category.objects.create(
+            company=self.company,
+            name="Tornillería",
+            is_active=True,
+        )
         self.product = Product.objects.create(
+            company=self.company,
             code="TORN-001",
             name="Tornillo 1 pulgada",
             category=self.category,

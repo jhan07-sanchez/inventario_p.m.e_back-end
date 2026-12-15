@@ -16,8 +16,10 @@ from apps.cash.models.payment import Payment
 from apps.cash.services.cash_movement_service import CashMovementService
 from apps.cash.services.cash_session_service import CashSessionService
 from apps.categories.models.category import Category
+from apps.company_info.models import CompanyInfo
 from apps.core.enums import PaymentMethod, PaymentStatus
 from apps.core.exceptions.custom_exceptions import BusinessException
+from apps.customers.models import Customer
 from apps.inventory.models import Inventory
 from apps.invoices.models import InvoiceTemplate
 from apps.products.models import Product
@@ -25,7 +27,9 @@ from apps.sales.dto.sale_detail_dto import SaleDetailDto
 from apps.sales.dto.sale_dto import SaleCreateDto
 from apps.sales.models import Sale
 from apps.sales.services.sale_service import SaleService
-from apps.users.models import Role, User, UserRole
+from apps.subscriptions.models import Plan
+from apps.subscriptions.services.subscription_service import SubscriptionService
+from apps.users.models import CompanyMembership, Role, User, UserRole
 
 
 class CashSessionServiceTests(TestCase):
@@ -344,6 +348,14 @@ class CashSaleFinancialFlowTests(TestCase):
         )
         UserRole.objects.create(user=self.user, role=self.role)
 
+        # Cliente válido para pruebas de ventas a crédito
+        self.customer = Customer.objects.create(
+            document_type=Customer.DocumentType.CC,
+            document_number="30000001",
+            first_name="Cliente",
+            last_name="Cartera",
+        )
+
         # Plantilla obligatoria para emisión de facturas/tickets
         self.template = InvoiceTemplate.objects.create(
             name="Plantilla Estándar de Venta",
@@ -471,6 +483,7 @@ class CashSaleFinancialFlowTests(TestCase):
         initial_balance = self.session.expected_balance
 
         credit_sale_dto = SaleCreateDto(
+            customer_id=self.customer.pk,
             details=(
                 SaleDetailDto(
                     product_id=self.product.pk,
@@ -533,7 +546,9 @@ class CashSaleFinancialFlowTests(TestCase):
         self.assertEqual(payment.status, PaymentStatus.COMPLETED)
 
         # Cancelación de la venta
-        cancelled_sale = SaleService.cancel_sale(sale, self.user)
+        cancelled_sale = SaleService.cancel_sale(
+            sale, self.user, reason="Anulación por prueba unitaria de caja"
+        )
 
         self.assertEqual(cancelled_sale.status, Sale.SaleStatus.CANCELLED)
 
@@ -567,6 +582,10 @@ class CashSessionApiTests(TestCase):
         self.client = APIClient()
 
         # Cajero 1 (Dueño de la sesión)
+        self.company = CompanyInfo.objects.create(
+            business_name="Caja API Test S.A.S.",
+            tax_id="900111007-1",
+        )
         self.user1 = User.objects.create_user(
             username="api_cajero1",
             password="Password123!",
@@ -583,6 +602,14 @@ class CashSessionApiTests(TestCase):
             },
         )
         UserRole.objects.create(user=self.user1, role=self.role_cajero)
+        CompanyMembership.objects.create(
+            user=self.user1,
+            company=self.company,
+            role=self.role_cajero,
+            is_owner=True,
+            is_active=True,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
 
         # Cajero 2 (Tercero)
         self.user2 = User.objects.create_user(
@@ -592,8 +619,33 @@ class CashSessionApiTests(TestCase):
             document_number="30000002",
         )
         UserRole.objects.create(user=self.user2, role=self.role_cajero)
+        CompanyMembership.objects.create(
+            user=self.user2,
+            company=self.company,
+            role=self.role_cajero,
+            is_active=True,
+            status=CompanyMembership.MembershipStatus.ACTIVE,
+        )
 
-        self.register = CashRegister.objects.create(name="Caja API 1")
+        self.plan = Plan.objects.create(
+            code="CASH_API_FULL",
+            name="Plan Caja API",
+            price=Decimal("0.00"),
+            billing_cycle=Plan.BillingCycle.MONTHLY,
+            max_users=10,
+            max_products=1000,
+            max_invoices_per_month=1000,
+            enabled_modules=["cash", "sales"],
+            is_active=True,
+        )
+        SubscriptionService.assign_or_renew_plan(
+            self.company, self.plan, duration_days=365
+        )
+
+        self.register = CashRegister.objects.create(
+            company=self.company,
+            name="Caja API 1",
+        )
 
     def test_current_session_endpoint_when_closed_and_open(self):
         """

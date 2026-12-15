@@ -36,7 +36,34 @@ from apps.configuration.serializers import (
 from apps.configuration.services import SoftwareVersionService
 from apps.core.security import HasPermission
 from apps.core.views.base_viewset import BaseViewSet
+from apps.saas_admin.permissions import HasAnySaaSPermission, HasSaaSPermission
 from apps.users.permissions import IsAuthenticatedAndActive
+
+
+def _HasERPOrSaaSPermission(erp_code: str, *saas_codes: str):
+    """Autoriza si el usuario posee el permiso ERP correspondiente o un permiso SaaS staff válido."""
+
+    erp_perm_cls = HasPermission(erp_code)
+    saas_perm_cls = (
+        HasAnySaaSPermission(*saas_codes)
+        if len(saas_codes) > 1
+        else HasSaaSPermission(saas_codes[0])
+    )
+
+    class CombinedReleasePermission(erp_perm_cls):
+        def has_permission(self, request, view):
+            user = getattr(request, "user", None)
+            if (
+                user
+                and getattr(user, "is_staff", False)
+                and not getattr(user, "is_superuser", False)
+            ):
+                if saas_perm_cls().has_permission(request, view):
+                    return True
+            return super().has_permission(request, view)
+
+    CombinedReleasePermission.__name__ = f"ERPOrSaaS_{erp_code.replace('.', '_')}"
+    return CombinedReleasePermission
 
 
 class SoftwareVersionViewSet(BaseViewSet):
@@ -54,52 +81,35 @@ class SoftwareVersionViewSet(BaseViewSet):
     ordering = ["-created_at"]
 
     def get_permissions(self):
+        view_perm = _HasERPOrSaaSPermission(
+            "settings.view", "saas.versions.view", "saas.versions.manage"
+        )
+        manage_perm = _HasERPOrSaaSPermission(
+            "system.manage_releases", "saas.versions.manage"
+        )
+
         permission_map = {
-            "list": (IsAuthenticatedAndActive, HasPermission("settings.view")),
-            "retrieve": (IsAuthenticatedAndActive, HasPermission("settings.view")),
-            "history": (IsAuthenticatedAndActive, HasPermission("settings.view")),
-            "latest": (IsAuthenticatedAndActive, HasPermission("settings.view")),
+            "list": (IsAuthenticatedAndActive, view_perm),
+            "retrieve": (IsAuthenticatedAndActive, view_perm),
+            "history": (IsAuthenticatedAndActive, view_perm),
+            "latest": (IsAuthenticatedAndActive, view_perm),
             "check_updates": (IsAuthenticatedAndActive,),
             "notifications": (IsAuthenticatedAndActive,),
             "mark_as_read": (IsAuthenticatedAndActive,),
             "mark_all_read": (IsAuthenticatedAndActive,),
-            "create": (
-                IsAuthenticatedAndActive,
-                HasPermission("system.manage_releases"),
-            ),
-            "update": (
-                IsAuthenticatedAndActive,
-                HasPermission("system.manage_releases"),
-            ),
-            "partial_update": (
-                IsAuthenticatedAndActive,
-                HasPermission("system.manage_releases"),
-            ),
-            "destroy": (
-                IsAuthenticatedAndActive,
-                HasPermission("system.manage_releases"),
-            ),
-            "publish": (
-                IsAuthenticatedAndActive,
-                HasPermission("system.manage_releases"),
-            ),
-            "withdraw": (
-                IsAuthenticatedAndActive,
-                HasPermission("system.manage_releases"),
-            ),
-            "add_changelog": (
-                IsAuthenticatedAndActive,
-                HasPermission("system.manage_releases"),
-            ),
-            "delete_changelog": (
-                IsAuthenticatedAndActive,
-                HasPermission("system.manage_releases"),
-            ),
+            "create": (IsAuthenticatedAndActive, manage_perm),
+            "update": (IsAuthenticatedAndActive, manage_perm),
+            "partial_update": (IsAuthenticatedAndActive, manage_perm),
+            "destroy": (IsAuthenticatedAndActive, manage_perm),
+            "publish": (IsAuthenticatedAndActive, manage_perm),
+            "withdraw": (IsAuthenticatedAndActive, manage_perm),
+            "add_changelog": (IsAuthenticatedAndActive, manage_perm),
+            "delete_changelog": (IsAuthenticatedAndActive, manage_perm),
         }
 
         classes = permission_map.get(
             self.action,
-            (IsAuthenticatedAndActive, HasPermission("settings.view")),
+            (IsAuthenticatedAndActive, view_perm),
         )
         return [permission() for permission in classes]
 
@@ -116,6 +126,17 @@ class SoftwareVersionViewSet(BaseViewSet):
                 user.is_superuser
                 or PermissionService.user_has_permission(
                     user, "system.manage_releases", company_id=company_id
+                )
+                or (
+                    getattr(user, "is_staff", False)
+                    and (
+                        PermissionService.user_has_permission(
+                            user, "saas.versions.manage", company_id=None
+                        )
+                        or PermissionService.user_has_permission(
+                            user, "saas.versions.view", company_id=None
+                        )
+                    )
                 )
             )
         )

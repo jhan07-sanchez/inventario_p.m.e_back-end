@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -20,6 +21,18 @@ from apps.products.models import Product
 from apps.purchases.dto.purchase_dto import PurchaseCreateDTO, PurchaseUpdateDTO
 from apps.purchases.models import Purchase, PurchaseDetail
 from apps.suppliers.models import Supplier
+
+logger = logging.getLogger(__name__)
+
+
+def _supplier_display_name(supplier) -> str:
+    if not supplier:
+        return "Proveedor"
+    business = getattr(supplier, "business_name", "") or ""
+    if business.strip():
+        return business.strip()
+    full = f"{getattr(supplier, 'first_name', '')} {getattr(supplier, 'last_name', '')}".strip()
+    return full or "Proveedor"
 
 
 class PurchaseService(BaseService[Purchase]):
@@ -82,6 +95,12 @@ class PurchaseService(BaseService[Purchase]):
             prod_qs = prod_qs.filter(company_id=company_id)
         products_map = {p.id_product: p for p in prod_qs}
 
+        from apps.configuration.services.monetary_service import MonetaryService
+
+        rounding_ctx = MonetaryService.get_rounding_context(company_id)
+        dec_places = rounding_ctx.get("DECIMAL_PLACES")
+        round_mode = rounding_ctx.get("ROUNDING_MODE")
+
         # Crear los detalles
         for detail_dto in dto.details:
             product = products_map.get(detail_dto.product_id)
@@ -101,7 +120,12 @@ class PurchaseService(BaseService[Purchase]):
             if detail_dto.unit_price < Decimal("0.00"):
                 raise ValidationError("El precio unitario no puede ser negativo.")
 
-            subtotal_line = detail_dto.quantity * detail_dto.unit_price
+            subtotal_line = MonetaryService.round_amount(
+                detail_dto.quantity * detail_dto.unit_price,
+                company_id=company_id,
+                decimal_places=dec_places,
+                rounding_mode=round_mode,
+            )
 
             PurchaseDetail.objects.create(
                 purchase=purchase,
@@ -115,8 +139,18 @@ class PurchaseService(BaseService[Purchase]):
             total_sum += subtotal_line
 
         # Actualizar totales
-        purchase.subtotal = subtotal_sum
-        purchase.total = total_sum
+        purchase.subtotal = MonetaryService.round_amount(
+            subtotal_sum,
+            company_id=company_id,
+            decimal_places=dec_places,
+            rounding_mode=round_mode,
+        )
+        purchase.total = MonetaryService.round_amount(
+            total_sum,
+            company_id=company_id,
+            decimal_places=dec_places,
+            rounding_mode=round_mode,
+        )
         purchase.save(update_fields=["subtotal", "total", "updated_at"])
 
         DashboardMetricsService.invalidate_purchases_cache(
@@ -126,18 +160,19 @@ class PurchaseService(BaseService[Purchase]):
         try:
             from apps.notifications.services import NotificationService
 
-            supp_name = getattr(
-                getattr(purchase, "supplier", None), "name", "Proveedor"
-            )
             NotificationService().notify_purchase_registered(
                 purchase_number=str(getattr(purchase, "purchase_number", purchase.pk)),
                 total_amount=float(purchase.total),
-                supplier_name=supp_name,
+                supplier_name=_supplier_display_name(purchase.supplier),
                 company_id=getattr(purchase, "company_id", None),
                 origin_id=str(purchase.pk),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al enviar notificación de creación de compra #%s.",
+                purchase.pk,
+                exc_info=True,
+            )
 
         return purchase
 
@@ -148,6 +183,7 @@ class PurchaseService(BaseService[Purchase]):
         Actualiza los campos permitidos de la cabecera de una compra.
         Solo permitido en estado DRAFT.
         """
+        purchase = Purchase.objects.select_for_update().get(pk=purchase.pk)
         if purchase.status != Purchase.Status.DRAFT:
             raise InvalidPurchaseStateException(
                 "Solo se pueden actualizar compras en estado Borrador (DRAFT)."
@@ -168,6 +204,11 @@ class PurchaseService(BaseService[Purchase]):
         """
         Transición de DRAFT a PENDING.
         """
+        purchase = (
+            Purchase.objects.select_for_update()
+            .select_related("supplier")
+            .get(pk=purchase.pk)
+        )
         if purchase.status != Purchase.Status.DRAFT:
             raise InvalidPurchaseTransitionException(
                 "Solo las compras en Borrador pueden ser confirmadas."
@@ -186,18 +227,19 @@ class PurchaseService(BaseService[Purchase]):
         try:
             from apps.notifications.services import NotificationService
 
-            supp_name = getattr(
-                getattr(purchase, "supplier", None), "name", "Proveedor"
-            )
             NotificationService().notify_purchase_registered(
                 purchase_number=str(getattr(purchase, "purchase_number", purchase.pk)),
                 total_amount=float(purchase.total),
-                supplier_name=supp_name,
+                supplier_name=_supplier_display_name(purchase.supplier),
                 company_id=getattr(purchase, "company_id", None),
                 origin_id=str(purchase.pk),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al enviar notificación de confirmación de compra #%s.",
+                purchase.pk,
+                exc_info=True,
+            )
 
         return purchase
 
@@ -208,6 +250,7 @@ class PurchaseService(BaseService[Purchase]):
         Transición de PENDING a RECEIVED.
         Registra la entrada en el inventario para cada detalle.
         """
+        purchase = Purchase.objects.select_for_update().get(pk=purchase.pk)
         if purchase.status != Purchase.Status.PENDING:
             raise InvalidPurchaseTransitionException(
                 "Solo las compras Pendientes pueden ser recibidas."
@@ -272,6 +315,11 @@ class PurchaseService(BaseService[Purchase]):
         Transición de RECEIVED a COMPLETED.
         Además genera y emite automáticamente la factura de compra asociada.
         """
+        purchase = (
+            Purchase.objects.select_for_update()
+            .select_related("supplier")
+            .get(pk=purchase.pk)
+        )
         if purchase.status != Purchase.Status.RECEIVED:
             raise InvalidPurchaseTransitionException(
                 "Solo las compras Recibidas pueden ser completadas."
@@ -283,27 +331,39 @@ class PurchaseService(BaseService[Purchase]):
         # --- Generación de Factura Automática ---
         from django.utils import timezone
 
+        from apps.configuration.services.company_parameter_service import (
+            CompanyParameterService,
+        )
         from apps.invoices.dto.invoice_dto import InvoiceCreateDTO, InvoiceItemCreateDTO
         from apps.invoices.models import Invoice, InvoiceTemplate
+        from apps.invoices.selectors.invoice_template_selector import (
+            InvoiceTemplateSelector,
+        )
         from apps.invoices.services.invoice_service import InvoiceService
 
-        # Buscar plantilla por defecto
-        template = (
-            InvoiceTemplate.objects.filter(
-                document_type=InvoiceTemplate.DocumentType.PURCHASE_INVOICE,
-                is_active=True,
-            )
-            .order_by("-is_default")
-            .first()
+        template = InvoiceTemplateSelector.resolve_active_template(
+            InvoiceTemplate.DocumentType.PURCHASE_INVOICE,
+            company_id=purchase.company_id,
         )
 
         if not template:
-            from django.core.exceptions import ValidationError
-
             raise ValidationError(
-                "No existe una plantilla de factura de compra activa. "
+                "No existe una plantilla de factura de compra activa para la empresa. "
                 "Por favor configure una plantilla en el módulo de facturación antes de procesar compras."
             )
+
+        invoice_prefix = (
+            str(
+                CompanyParameterService.get_typed_value(
+                    "INVOICE_PREFIX",
+                    company_id=purchase.company_id,
+                    default="FAC",
+                )
+                or "FAC"
+            )
+            .strip()
+            .upper()
+        )
 
         # Preparar DTO para la factura
         items_dto = [
@@ -318,7 +378,7 @@ class PurchaseService(BaseService[Purchase]):
         invoice_dto = InvoiceCreateDTO(
             document_type=Invoice.DocumentType.PURCHASE_INVOICE,
             template_id=template.id,
-            invoice_number=f"FAC-CMP-{purchase.id_purchase:06d}",
+            invoice_number=f"{invoice_prefix}-CMP-{purchase.id_purchase:06d}",
             issue_date=timezone.now().date(),
             purchase_id=purchase.pk,
             notes=f"Factura generada automáticamente por compra #{purchase.id_purchase}",
@@ -336,18 +396,19 @@ class PurchaseService(BaseService[Purchase]):
         try:
             from apps.notifications.services import NotificationService
 
-            supp_name = getattr(
-                getattr(purchase, "supplier", None), "name", "Proveedor"
-            )
             NotificationService().notify_purchase_registered(
                 purchase_number=str(getattr(purchase, "purchase_number", purchase.pk)),
                 total_amount=float(purchase.total),
-                supplier_name=supp_name,
+                supplier_name=_supplier_display_name(purchase.supplier),
                 company_id=getattr(purchase, "company_id", None),
                 origin_id=str(purchase.pk),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al enviar notificación de compra completada #%s.",
+                purchase.pk,
+                exc_info=True,
+            )
 
         return purchase
 
@@ -358,6 +419,7 @@ class PurchaseService(BaseService[Purchase]):
         Cancela la compra.
         Solo se permite cancelar compras que no hayan sido recibidas.
         """
+        purchase = Purchase.objects.select_for_update().get(pk=purchase.pk)
         if purchase.status not in [Purchase.Status.DRAFT, Purchase.Status.PENDING]:
             raise InvalidPurchaseTransitionException(
                 "No se puede cancelar una compra que ya ha sido recibida o completada."
@@ -367,7 +429,10 @@ class PurchaseService(BaseService[Purchase]):
         from apps.purchases.selectors.purchase_selector import PurchaseSelector
 
         existing_payments = Payment.objects.filter(
-            PurchaseSelector.get_purchase_payment_filter(purchase.id_purchase),
+            PurchaseSelector.get_purchase_payment_filter(
+                purchase.id_purchase,
+                company_id=getattr(purchase, "company_id", None),
+            ),
             status=Payment.PaymentStatus.COMPLETED,
             is_active=True,
         )
@@ -393,7 +458,11 @@ class PurchaseService(BaseService[Purchase]):
                 origin_id=str(purchase.pk),
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error al enviar notificación de cancelación de compra #%s.",
+                purchase.pk,
+                exc_info=True,
+            )
 
         return purchase
 
@@ -403,6 +472,7 @@ class PurchaseService(BaseService[Purchase]):
         """
         Borrado lógico de la compra.
         """
+        purchase = Purchase.objects.select_for_update().get(pk=purchase.pk)
         if not purchase.is_active:
             raise ValidationError("La compra ya se encuentra desactivada.")
 
@@ -417,6 +487,7 @@ class PurchaseService(BaseService[Purchase]):
         """
         Restauración lógica de la compra.
         """
+        purchase = Purchase.all_objects.select_for_update().get(pk=purchase.pk)
         if purchase.is_active:
             return purchase
 

@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -86,12 +87,13 @@ class CategoryViewSet(BaseViewSet):
 
     def get_queryset(self):
         """
-        Retorna el queryset de categorías.
+        Retorna el queryset de categorías aislado por empresa activa.
 
-        Las consultas son delegadas al CategorySelector.
+        Las consultas son delegadas al CategorySelector y confinadas al tenant.
         """
-
-        return CategorySelector.get_categories()
+        company_id = self.get_company_id(self.request)
+        qs = CategorySelector.get_categories(company_id=company_id)
+        return self.isolate_queryset(qs)
 
     def get_serializer_class(self):
         """
@@ -155,12 +157,10 @@ class CategoryViewSet(BaseViewSet):
     @category_detail_schema
     def retrieve(self, request, *args, **kwargs):
         """
-        Obtiene el detalle de una categoría.
+        Obtiene el detalle de una categoría dentro del tenant autorizado.
         """
 
-        category = CategorySelector.get_category_by_id(
-            kwargs["pk"],
-        )
+        category = self.get_object()
 
         serializer = self.get_serializer(
             category,
@@ -176,7 +176,7 @@ class CategoryViewSet(BaseViewSet):
     @category_create_schema
     def create(self, request, *args, **kwargs):
         """
-        Crea una nueva categoría.
+        Crea una nueva categoría asociada a la empresa activa.
         """
 
         serializer = self.get_serializer(
@@ -188,8 +188,28 @@ class CategoryViewSet(BaseViewSet):
         )
 
         try:
+            validated_data = dict(serializer.validated_data)
+            company_id = self.get_company_id(request)
+            if (
+                company_id
+                and "company" not in validated_data
+                and "company_id" not in validated_data
+            ):
+                validated_data["company_id"] = company_id
+            elif (
+                not company_id
+                and "company" not in validated_data
+                and "company_id" not in validated_data
+                and not getattr(request.user, "is_superuser", False)
+            ):
+                return self.error_response(
+                    message="Se requiere una empresa activa para crear categorías.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
             category = CategoryService.create_category(
-                serializer.validated_data,
+                validated_data,
             )
 
             response_serializer = CategoryDetailSerializer(
@@ -212,12 +232,10 @@ class CategoryViewSet(BaseViewSet):
     @category_update_schema
     def update(self, request, *args, **kwargs):
         """
-        Actualiza completamente una categoría.
+        Actualiza completamente una categoría dentro del tenant autorizado.
         """
 
-        category = CategorySelector.get_category_by_id(
-            kwargs["pk"],
-        )
+        category = self.get_object()
 
         serializer = self.get_serializer(
             category,
@@ -254,12 +272,10 @@ class CategoryViewSet(BaseViewSet):
     @category_partial_update_schema
     def partial_update(self, request, *args, **kwargs):
         """
-        Actualiza parcialmente una categoría.
+        Actualiza parcialmente una categoría dentro del tenant autorizado.
         """
 
-        category = CategorySelector.get_category_by_id(
-            kwargs["pk"],
-        )
+        category = self.get_object()
 
         serializer = self.get_serializer(
             category,
@@ -297,12 +313,10 @@ class CategoryViewSet(BaseViewSet):
     @category_delete_schema
     def destroy(self, request, *args, **kwargs):
         """
-        Realiza el borrado lógico de una categoría.
+        Realiza el borrado lógico de una categoría dentro del tenant autorizado.
         """
 
-        category = CategorySelector.get_category_by_id(
-            kwargs["pk"],
-        )
+        category = self.get_object()
 
         try:
             CategoryService.deactivate_category(
@@ -333,13 +347,13 @@ class CategoryViewSet(BaseViewSet):
         pk=None,
     ):
         """
-        Restaura una categoría previamente desactivada.
+        Restaura una categoría previamente desactivada dentro del tenant autorizado.
         """
 
-        category = CategorySelector.get_category_by_id(
-            pk,
-            include_deleted=True,
+        qs = self.isolate_queryset(
+            CategorySelector().get_queryset(include_deleted=True)
         )
+        category = get_object_or_404(qs, pk=pk)
 
         try:
             CategoryService.restore_category(

@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.active_model import ActiveModel
 from apps.finance.models.financial_account import FinancialAccount
@@ -80,6 +81,8 @@ class FinancialTransfer(ActiveModel):
         related_name="financial_transfers",
         verbose_name="Usuario Responsable",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "financial_transfers"

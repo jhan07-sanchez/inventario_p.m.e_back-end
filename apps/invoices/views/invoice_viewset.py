@@ -1,8 +1,10 @@
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
 
+from apps.core.helpers.boolean_parser import parse_bool
 from apps.core.security import HasPermission
 from apps.core.views.base_viewset import BaseViewSet
 from apps.invoices.docs.invoice_docs import (
@@ -101,22 +103,28 @@ class InvoiceViewSet(BaseViewSet):
         document_type = self.request.query_params.get("document_type")
         invoice_status = self.request.query_params.get("status")
         purchase = self.request.query_params.get("purchase")
-        sale = self.request.query_params.get("sale")
+        sale = self.request.query_params.get("sale") or self.request.query_params.get(
+            "sale_id"
+        )
         invoice_number = self.request.query_params.get("invoice_number")
+        issue_date = self.request.query_params.get("issue_date")
+        customer = self.request.query_params.get("customer")
 
-        is_active_param = self.request.query_params.get("is_active")
-        is_active = None
-        if is_active_param is not None:
-            is_active = is_active_param.lower() == "true"
+        is_active = parse_bool(self.request.query_params.get("is_active"))
 
-        return InvoiceSelector.filter_invoices(
+        company_id = self.get_company_id(self.request)
+        qs = InvoiceSelector.filter_invoices(
             document_type=document_type,
             status=invoice_status,
             is_active=is_active,
             purchase=purchase,
             sale=sale,
             invoice_number=invoice_number,
+            issue_date=issue_date,
+            customer=customer,
+            company_id=company_id,
         )
+        return self.isolate_queryset(qs)
 
     def get_serializer_class(self):
         """
@@ -176,11 +184,9 @@ class InvoiceViewSet(BaseViewSet):
     @invoice_retrieve_schema
     def retrieve(self, request, *args, **kwargs):
         """
-        Obtiene el detalle de una factura específica.
+        Obtiene el detalle de una factura específica dentro del tenant.
         """
-        invoice = InvoiceSelector.get_by_id(
-            kwargs["pk"],
-        )
+        invoice = self.get_object()
 
         serializer = self.get_serializer(
             invoice,
@@ -196,37 +202,49 @@ class InvoiceViewSet(BaseViewSet):
     @invoice_create_schema
     def create(self, request, *args, **kwargs):
         """
-        Crea una nueva factura o documento.
+        Crea una nueva factura o documento dentro del tenant activo.
         """
-        serializer = self.get_serializer(
-            data=request.data,
-        )
 
-        serializer.is_valid(
-            raise_exception=True,
-        )
+        def _execute():
+            company_id = self.get_company_id(request)
+            if company_id is None and not getattr(request.user, "is_superuser", False):
+                return self.error_response(
+                    message="Se requiere una empresa activa para crear facturas.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
 
-        dto = serializer.to_dto()
-
-        try:
-            invoice = InvoiceService.create_invoice(dto)
-
-            response_serializer = InvoiceRetrieveSerializer(
-                invoice,
+            serializer = self.get_serializer(
+                data=request.data,
             )
 
-            return self.success_response(
-                message="Factura creada exitosamente.",
-                code="INVOICE_CREATED",
-                data=response_serializer.data,
-                status_code=status.HTTP_201_CREATED,
+            serializer.is_valid(
+                raise_exception=True,
             )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible crear la factura.",
-            )
+            dto = serializer.to_dto(company_id=company_id)
+
+            try:
+                invoice = InvoiceService.create_invoice(dto, company_id=company_id)
+
+                response_serializer = InvoiceRetrieveSerializer(
+                    invoice,
+                )
+
+                return self.success_response(
+                    message="Factura creada exitosamente.",
+                    code="INVOICE_CREATED",
+                    data=response_serializer.data,
+                    status_code=status.HTTP_201_CREATED,
+                )
+
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible crear la factura.",
+                )
+
+        return self.run_idempotent(request, "invoices.create", _execute)
 
     @invoice_put_schema
     def update(self, request, *args, **kwargs):
@@ -235,11 +253,9 @@ class InvoiceViewSet(BaseViewSet):
     @invoice_patch_schema
     def partial_update(self, request, *args, **kwargs):
         """
-        Actualiza parcialmente una factura.
+        Actualiza parcialmente una factura dentro del tenant.
         """
-        invoice = InvoiceSelector.get_by_id(
-            kwargs["pk"],
-        )
+        invoice = self.get_object()
 
         serializer = self.get_serializer(
             invoice,
@@ -279,11 +295,9 @@ class InvoiceViewSet(BaseViewSet):
     @invoice_delete_schema
     def destroy(self, request, *args, **kwargs):
         """
-        Realiza la desactivación lógica de una factura.
+        Realiza la desactivación lógica de una factura dentro del tenant.
         """
-        invoice = InvoiceSelector.get_by_id(
-            kwargs["pk"],
-        )
+        invoice = self.get_object()
 
         try:
             InvoiceService.deactivate_invoice(invoice)
@@ -310,10 +324,8 @@ class InvoiceViewSet(BaseViewSet):
         """
         Restaura una factura previamente desactivada.
         """
-        invoice = InvoiceSelector.get_by_id(
-            pk,
-            include_deleted=True,
-        )
+        qs = self.isolate_queryset(InvoiceSelector().get_queryset(include_deleted=True))
+        invoice = get_object_or_404(qs, id=pk)
 
         try:
             InvoiceService.restore_invoice(invoice)
@@ -340,26 +352,29 @@ class InvoiceViewSet(BaseViewSet):
     )
     def issue(self, request, pk=None):
         """
-        Emite formalmente la factura.
+        Emite formalmente la factura dentro del tenant.
         """
-        invoice = InvoiceSelector.get_by_id(pk)
+        invoice = self.get_object()
 
-        try:
-            issued_invoice = InvoiceService.issue_invoice(invoice)
-            serializer = InvoiceRetrieveSerializer(issued_invoice)
+        def _execute():
+            try:
+                issued_invoice = InvoiceService.issue_invoice(invoice)
+                serializer = InvoiceRetrieveSerializer(issued_invoice)
 
-            return self.success_response(
-                message="Factura emitida correctamente.",
-                code="INVOICE_ISSUED",
-                data=serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
+                return self.success_response(
+                    message="Factura emitida correctamente.",
+                    code="INVOICE_ISSUED",
+                    data=serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible emitir la factura.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible emitir la factura.",
+                )
+
+        return self.run_idempotent(request, f"invoices.issue.{invoice.pk}", _execute)
 
     @invoice_cancel_schema
     @action(
@@ -369,23 +384,26 @@ class InvoiceViewSet(BaseViewSet):
     )
     def cancel(self, request, pk=None):
         """
-        Anula una factura existente.
+        Anula una factura existente dentro del tenant.
         """
-        invoice = InvoiceSelector.get_by_id(pk)
+        invoice = self.get_object()
 
-        try:
-            cancelled_invoice = InvoiceService.cancel_invoice(invoice)
-            serializer = InvoiceRetrieveSerializer(cancelled_invoice)
+        def _execute():
+            try:
+                cancelled_invoice = InvoiceService.cancel_invoice(invoice)
+                serializer = InvoiceRetrieveSerializer(cancelled_invoice)
 
-            return self.success_response(
-                message="Factura anulada correctamente.",
-                code="INVOICE_CANCELLED",
-                data=serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
+                return self.success_response(
+                    message="Factura anulada correctamente.",
+                    code="INVOICE_CANCELLED",
+                    data=serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
 
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible anular la factura.",
-            )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible anular la factura.",
+                )
+
+        return self.run_idempotent(request, f"invoices.cancel.{invoice.pk}", _execute)

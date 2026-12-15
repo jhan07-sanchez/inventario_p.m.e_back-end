@@ -1,4 +1,6 @@
-from rest_framework import status
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
+from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -113,5 +115,46 @@ class AuthLogoutView(APIView):
         return ApiResponse.success(
             message="Cierre de sesión exitoso.",
             code="LOGOUT_SUCCESS",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class _AuthActivateAccountSerializer(serializers.Serializer):
+    uidb64 = serializers.CharField(required=True, allow_blank=False)
+    token = serializers.CharField(required=True, allow_blank=False)
+    new_password = serializers.CharField(
+        required=True, write_only=True, min_length=8, trim_whitespace=False
+    )
+
+
+class AuthActivateAccountView(APIView):
+    """Endpoint público de un solo uso para activar una cuenta empresarial con token."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth_login"
+    serializer_class = _AuthActivateAccountSerializer
+
+    @extend_schema(
+        tags=["Autenticación"],
+        summary="Activar cuenta empresarial con token",
+        request=_AuthActivateAccountSerializer,
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def post(self, request):
+        serializer = _AuthActivateAccountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        user = AuthService.activate_account(
+            uidb64=serializer.validated_data["uidb64"],
+            token=serializer.validated_data["token"],
+            new_password=serializer.validated_data["new_password"],
+        )
+
+        return ApiResponse.success(
+            message="Cuenta activada y contraseña definida correctamente. Ya puedes iniciar sesión.",
+            code="ACCOUNT_ACTIVATED",
+            data={"username": user.username, "email": user.email},
             status_code=status.HTTP_200_OK,
         )

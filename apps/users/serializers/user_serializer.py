@@ -50,6 +50,7 @@ class UserDetailSerializer(serializers.ModelSerializer):
             "id_user",
             "username",
             "is_superuser",
+            "is_staff",
             "first_name",
             "last_name",
             "email",

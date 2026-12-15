@@ -1,9 +1,10 @@
 from rest_framework import status
 from rest_framework.decorators import action
 
+from apps.core.helpers.boolean_parser import parse_bool
 from apps.core.pagination.custom_pagination import CustomPagination
 from apps.core.views.base_viewset import BaseGenericViewSet
-from apps.saas_admin.permissions import IsSaaSSuperuser
+from apps.saas_admin.permissions import IsSaaSAdmin, IsSaaSSuperuser
 from apps.saas_admin.selectors.team_selector import SaaSTeamSelector
 from apps.saas_admin.serializers.team_serializer import (
     SaaSTeamCreateSerializer,
@@ -24,16 +25,13 @@ class SaaSTeamViewSet(BaseGenericViewSet):
     permission_classes = [IsSaaSSuperuser]
     pagination_class = CustomPagination
     serializer_class = SaaSTeamListSerializer
+    lookup_value_regex = r"\d+"
 
     def list(self, request, *args, **kwargs):
         """Lista a los integrantes del equipo SaaS con filtros y paginación."""
         search = request.query_params.get("search")
         profile = request.query_params.get("profile")
-        is_active_param = request.query_params.get("is_active")
-
-        is_active = None
-        if is_active_param is not None:
-            is_active = is_active_param.lower() in ("true", "1", "yes")
+        is_active = parse_bool(request.query_params.get("is_active"))
 
         qs = SaaSTeamSelector.get_team_members(
             search=search,
@@ -109,6 +107,21 @@ class SaaSTeamViewSet(BaseGenericViewSet):
     def partial_update(self, request, pk=None, *args, **kwargs):
         return self.update(request, pk, *args, **kwargs)
 
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="me",
+        permission_classes=[IsSaaSAdmin],
+    )
+    def me(self, request):
+        """Retorna el perfil administrativo SaaS y permisos efectivos del miembro autenticado."""
+        data = SaaSTeamSelector.get_self_profile_context(request.user)
+        return self.success_response(
+            data=data,
+            code="SAAS_TEAM_SELF_FETCHED",
+            message="Perfil administrativo SaaS obtenido correctamente.",
+        )
+
     @action(detail=False, methods=["get"], url_path="roles")
     def roles(self, request):
         """Consulta los perfiles y roles disponibles para el equipo interno."""
@@ -130,7 +143,9 @@ class SaaSTeamViewSet(BaseGenericViewSet):
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
-        is_active_bool = bool(is_active)
+        is_active_bool = parse_bool(is_active)
+        if is_active_bool is None:
+            is_active_bool = bool(is_active)
         user = SaaSTeamService.toggle_status(
             user_id=int(pk),
             is_active=is_active_bool,

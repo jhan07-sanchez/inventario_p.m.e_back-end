@@ -1,10 +1,17 @@
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.views import APIView
 
+from apps.core.helpers.boolean_parser import parse_bool
 from apps.core.utils.api_response import ApiResponse
 from apps.core.views.base_viewset import BaseGenericViewSet
-from apps.saas_admin.permissions import IsSaaSAdmin
+from apps.saas_admin.permissions import (
+    HasAnySaaSPermission,
+    HasSaaSPermission,
+    IsSaaSAdmin,
+)
 from apps.saas_admin.selectors.saas_subscription_selector import (
     SaaSSubscriptionSelector,
 )
@@ -26,15 +33,21 @@ class SaaSPlanViewSet(BaseGenericViewSet):
 
     permission_classes = [IsSaaSAdmin]
     serializer_class = SaaSPlanSerializer
+    lookup_value_regex = r"\d+"
+
+    def get_permissions(self):
+        write_actions = {"create", "update", "partial_update", "toggle_status"}
+        if self.action in write_actions:
+            return [IsSaaSAdmin(), HasSaaSPermission("saas.plans.manage")()]
+        return [
+            IsSaaSAdmin(),
+            HasAnySaaSPermission("saas.plans.view", "saas.plans.manage")(),
+        ]
 
     def list(self, request, *args, **kwargs):
         """Lista todos los planes comerciales con soporte de filtros por búsqueda y estado."""
         search = request.query_params.get("search")
-        is_active_param = request.query_params.get("is_active")
-
-        is_active = None
-        if is_active_param is not None:
-            is_active = is_active_param.lower() in ["true", "1", "t", "yes"]
+        is_active = parse_bool(request.query_params.get("is_active"))
 
         plans_qs = SaaSSubscriptionSelector.get_all_plans(
             search=search,
@@ -143,8 +156,18 @@ class SaaSAvailableModulesView(APIView):
     Accesible en GET /api/v1/saas-admin/modules/
     """
 
-    permission_classes = [IsSaaSAdmin]
+    permission_classes = [
+        IsSaaSAdmin,
+        HasAnySaaSPermission(
+            "saas.plans.view", "saas.plans.manage", "saas.tenants.view"
+        ),
+    ]
 
+    @extend_schema(
+        tags=["SaaS Admin"],
+        summary="Catálogo dinámico de módulos SaaS",
+        responses={200: OpenApiTypes.OBJECT},
+    )
     def get(self, request, *args, **kwargs):
         from apps.subscriptions.services.company_entitlement_service import (
             CompanyEntitlementService,

@@ -1,3 +1,4 @@
+import logging
 from typing import Any, Dict
 
 from django.db import transaction
@@ -8,6 +9,8 @@ from apps.subscriptions.models import Plan
 from apps.subscriptions.services.company_entitlement_service import (
     CompanyEntitlementService,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SaaSPlanService:
@@ -142,4 +145,9 @@ class SaaSPlanService:
                 },
             )
         except Exception:
-            pass
+            logger.warning(
+                "Error registrando AuditLog para plan #%s (%s).",
+                getattr(plan, "id_plan", "?"),
+                action,
+                exc_info=True,
+            )

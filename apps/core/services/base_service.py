@@ -65,26 +65,20 @@ class BaseService(Generic[ModelType]):
         self, data: dict[str, Any], company_id: Any
     ) -> None:
         """
-        Verifica que todas las claves foráneas pasadas pertenezcan a la misma empresa.
-        Previene la inyección de entidades ajenas (cross-tenant relational injection).
+        Verifica que todas las claves foráneas directas e indirectas pertenezcan a la misma empresa.
+        Delega en `ensure_belongs_to_company` (fuente única en apps.core.tenant).
         """
         if not company_id:
             return
-        comp_id = (
-            getattr(company_id, "id_company", None)
-            or getattr(company_id, "pk", None)
-            or company_id
-        )
+        from apps.core.tenant import ensure_belongs_to_company
 
         for field_name, value in data.items():
-            if value is not None and hasattr(value, "company_id"):
-                rel_comp_id = getattr(value, "company_id", None)
-                if rel_comp_id is not None and rel_comp_id != comp_id:
-                    from django.core.exceptions import ValidationError
-
-                    raise ValidationError(
-                        f"La entidad relacionada '{field_name}' pertenece a otra empresa."
-                    )
+            if value is not None:
+                ensure_belongs_to_company(
+                    value,
+                    company_id,
+                    label=f"La entidad relacionada '{field_name}'",
+                )
 
     @transaction.atomic
     def create(self, **data: Any) -> ModelType:

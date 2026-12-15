@@ -17,7 +17,6 @@ from apps.finance.dto.financial_dto import (
     FinancialAccountUpdateDTO,
 )
 from apps.finance.models.financial_account import FinancialAccount
-from apps.finance.selectors.financial_account_selector import FinancialAccountSelector
 from apps.finance.services.financial_account_service import FinancialAccountService
 from apps.subscriptions.models import Plan
 from apps.subscriptions.services.subscription_service import SubscriptionService
@@ -344,7 +343,8 @@ class FinancialAccountTests(TestCase):
         self.assertNotIn(acc_inactive.pk, ids1)
         self.assertNotIn(acc_legacy.pk, ids1)
 
-        # 2. Interruptor activado (include_deleted=true): deben aparecer activas e inactivas
+        # 2. Interruptor activado (include_deleted=true): deben aparecer activas e inactivas de la empresa,
+        # manteniendo estrictamente aisladas las cuentas huérfanas sin empresa (company=None).
         res2 = self.client.get(f"{url}?include_deleted=true")
         self.assertEqual(res2.status_code, status.HTTP_200_OK)
         data2 = self._extract_results(res2.data)
@@ -352,7 +352,7 @@ class FinancialAccountTests(TestCase):
         self.assertIn(acc_active_1.pk, ids2)
         self.assertIn(acc_active_2.pk, ids2)
         self.assertIn(acc_inactive.pk, ids2)
-        self.assertIn(acc_legacy.pk, ids2)
+        self.assertNotIn(acc_legacy.pk, ids2)
 
         # 3. Interruptor desactivado explícitamente (include_deleted=false)
         res3 = self.client.get(f"{url}?include_deleted=false")
@@ -364,7 +364,7 @@ class FinancialAccountTests(TestCase):
         self.assertNotIn(acc_inactive.pk, ids3)
         self.assertNotIn(acc_legacy.pk, ids3)
 
-        # 4. Filtro directo is_active=false: únicamente cuentas inactivas
+        # 4. Filtro directo is_active=false: únicamente cuentas inactivas de la empresa
         res4 = self.client.get(f"{url}?is_active=false")
         self.assertEqual(res4.status_code, status.HTTP_200_OK)
         data4 = self._extract_results(res4.data)
@@ -372,7 +372,7 @@ class FinancialAccountTests(TestCase):
         self.assertNotIn(acc_active_1.pk, ids4)
         self.assertNotIn(acc_active_2.pk, ids4)
         self.assertIn(acc_inactive.pk, ids4)
-        self.assertIn(acc_legacy.pk, ids4)
+        self.assertNotIn(acc_legacy.pk, ids4)
 
     def test_cross_tenant_isolation_protects_other_companies(self):
         """
@@ -449,14 +449,14 @@ class FinancialAccountTests(TestCase):
 
     def test_search_and_pagination_on_financial_accounts(self):
         """Verifica que el filtrado por búsqueda y la paginación funcionen con precisión."""
-        acc_alpha = FinancialAccount.objects.create(
+        FinancialAccount.objects.create(
             name="Daviplata Nómina",
             bank_name="Daviplata",
             account_type=FinancialAccount.AccountType.DIGITAL_WALLET,
             company=self.company,
             is_active=True,
         )
-        acc_beta = FinancialAccount.objects.create(
+        FinancialAccount.objects.create(
             name="BBVA Recaudo",
             bank_name="BBVA",
             account_type=FinancialAccount.AccountType.BANK,

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 
 from apps.sales.dto.sale_detail_dto import SaleDetailDto
@@ -24,6 +25,10 @@ class SaleCreateDto:
     amount_received: Decimal | None = None
     change_amount: Decimal | None = None
     generate_invoice: bool = True
+    apply_configured_tax: bool = False
+    due_date: date | None = None
+    cash_session_id: int | None = None
+    financial_account_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -36,3 +41,17 @@ class SaleUpdateDto:
     customer_id: int | None = None
     payment_method: str | None = None
     notes: str | None = None
+
+
+@dataclass(frozen=True)
+class SalePayDto:
+    """
+    DTO utilizado para registrar un abono o recaudo sobre una venta (cartera / CxC).
+    """
+
+    amount: Decimal
+    payment_method: str
+    reference: str = ""
+    notes: str = ""
+    cash_session_id: int | None = None
+    financial_account_id: int | None = None

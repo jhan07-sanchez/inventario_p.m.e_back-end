@@ -114,9 +114,7 @@ class Command(BaseCommand):
                     grace_deadline = sub.end_date + timedelta(days=grace_days)
                     if now > grace_deadline:
                         target_status = Subscription.Status.EXPIRED
-                        reason = (
-                            f"Período de gracia de PAST_DUE finalizado el {grace_deadline.strftime('%Y-%m-%d %H:%M:%S')}."
-                        )
+                        reason = f"Período de gracia de PAST_DUE finalizado el {grace_deadline.strftime('%Y-%m-%d %H:%M:%S')}."
                     else:
                         # Permanece en gracia
                         grace_period_count += 1
@@ -167,7 +165,9 @@ class Command(BaseCommand):
                                 "subscription_id": locked_sub.pk,
                                 "company_id": locked_sub.company_id,
                                 "company_name": str(locked_sub.company),
-                                "plan_code": locked_sub.plan.code if locked_sub.plan else None,
+                                "plan_code": locked_sub.plan.code
+                                if locked_sub.plan
+                                else None,
                                 "previous_status": old_status,
                                 "new_status": target_status,
                                 "reason": reason,
@@ -179,8 +179,8 @@ class Command(BaseCommand):
                         # Invalidar caché multi-tenant de suscripción y permisos tras confirmar la transacción
                         comp_id = locked_sub.company_id
                         transaction.on_commit(
-                            lambda c_id=comp_id: SubscriptionService.invalidate_subscription_cache(
-                                c_id
+                            lambda c_id=comp_id: (
+                                SubscriptionService.invalidate_subscription_cache(c_id)
                             )
                         )
 

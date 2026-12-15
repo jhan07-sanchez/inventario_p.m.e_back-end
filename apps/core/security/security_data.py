@@ -177,6 +177,7 @@ SECURITY_MODULES = [
             "inventory.create": "Crear inventario",
             "inventory.update": "Actualizar inventario",
             "inventory.delete": "Eliminar inventario",
+            "inventory.movement": "Registrar movimientos de inventario",
         },
         "actions": {
             "inventory.adjust": "Ajustar inventario",

@@ -1,4 +1,5 @@
 from django.db import models
+from simple_history.models import HistoricalRecords
 
 from apps.core.models.tenant_model import TenantModel
 
@@ -24,6 +25,8 @@ class CashRegister(TenantModel):
         default="",
         verbose_name="Descripción",
     )
+
+    history = HistoricalRecords()
 
     class Meta:
         db_table = "cash_registers"

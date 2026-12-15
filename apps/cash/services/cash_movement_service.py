@@ -14,6 +14,7 @@ from apps.core.exceptions.custom_exceptions import (
     PaymentNotFoundException,
 )
 from apps.core.services.base_service import BaseService
+from apps.core.tenant import ensure_belongs_to_company
 
 
 class CashMovementService(BaseService[CashMovement]):
@@ -42,15 +43,36 @@ class CashMovementService(BaseService[CashMovement]):
         payment = None
         if dto.payment_id:
             try:
-                payment = Payment.objects.get(pk=dto.payment_id)
+                payment = Payment.objects.select_related("sale", "purchase").get(
+                    pk=dto.payment_id
+                )
             except Payment.DoesNotExist:
                 raise PaymentNotFoundException()
 
-            # Elimino la re-evaluacion de is_cash confiamos en el DTO.
-            # import dataclasses
-
-            # is_cash = PaymentMethod.is_cash(payment.payment_method)
-            # dto = dataclasses.replace(dto, is_cash=is_cash)
+            if payment.sale_id is not None:
+                ensure_belongs_to_company(
+                    payment.sale,
+                    session.company_id,
+                    label="La venta asociada al pago",
+                )
+            if payment.purchase_id is not None:
+                ensure_belongs_to_company(
+                    payment.purchase,
+                    session.company_id,
+                    label="La compra asociada al pago",
+                )
+            existing_movement = (
+                CashMovement.all_objects.select_related("cash_session")
+                .filter(payment_id=payment.pk)
+                .exclude(cash_session__company_id=session.company_id)
+                .first()
+            )
+            if existing_movement is not None:
+                ensure_belongs_to_company(
+                    existing_movement,
+                    session.company_id,
+                    label="El pago",
+                )
 
         if dto.amount <= Decimal("0.00"):
             raise InvalidCashAmountException(

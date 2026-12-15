@@ -108,16 +108,25 @@ class NotificationSelector(BaseSelector[Notification]):
         self,
         notification_id: int,
         user,
+        company_id: Optional[int] = None,
+        include_global: bool = True,
     ) -> Optional[Notification]:
         """
         Obtiene una notificación por su ID verificando propiedad del destinatario
-        para prevenir vulnerabilidades de IDOR (Insecure Direct Object Reference).
+        y aislamiento por empresa activa para prevenir IDOR/BOLA.
         """
         try:
-            return self.model.objects.filter(
+            qs = self.model.objects.filter(
                 id_notification=notification_id,
                 recipient=user,
-            ).first()
-        except (ProgrammingError, OperationalError) as e:
+            )
+            if company_id is not None:
+                c_id = int(company_id)
+                if include_global:
+                    qs = qs.filter(Q(company_id=c_id) | Q(company__isnull=True))
+                else:
+                    qs = qs.filter(company_id=c_id)
+            return qs.first()
+        except (ProgrammingError, OperationalError, ValueError, TypeError) as e:
             logger.warning("Error al buscar notificación por ID: %s", e)
             return None
