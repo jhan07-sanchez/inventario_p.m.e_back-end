@@ -37,16 +37,19 @@ class PermissionBuilder:
             }
         """
 
+        from apps.saas_admin.constants import SAAS_PERMISSION_CODES
+
         grouped_permissions: dict[str, dict[str, bool]] = {}
 
-        # Obtenemos solo los códigos registrados como permisos (CRUD),
+        # Obtenemos los códigos registrados como permisos (ERP + SaaS si presentes),
         # ignorando las acciones granulares.
-        valid_permission_codes = set(SecurityRegistry.get_all_permission_codes())
+        valid_erp_codes = set(SecurityRegistry.get_all_permission_codes())
+        valid_saas_codes = set(SAAS_PERMISSION_CODES)
 
         for code, has_access in effective_permissions.items():
-            if code in valid_permission_codes:
+            if code in valid_erp_codes or code in valid_saas_codes:
                 try:
-                    module_name, perm_name = code.split(".", 1)
+                    module_name, perm_name = code.rsplit(".", 1)
                 except ValueError:
                     # Ignorar si no sigue el formato modulo.permiso
                     continue
@@ -54,6 +57,6 @@ class PermissionBuilder:
                 if module_name not in grouped_permissions:
                     grouped_permissions[module_name] = {}
 
-                grouped_permissions[module_name][perm_name] = has_access
+                grouped_permissions[module_name][perm_name] = bool(has_access)
 
         return grouped_permissions

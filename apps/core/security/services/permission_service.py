@@ -57,7 +57,11 @@ class PermissionService:
     @classmethod
     def _get_cache_version_tuple(cls, company_id: int | None) -> tuple[int, int]:
         g_ver = cls._get_epoch(cls.GLOBAL_EPOCH_KEY)
-        c_ver = cls._get_epoch(cls._company_epoch_key(company_id)) if company_id is not None else 0
+        c_ver = (
+            cls._get_epoch(cls._company_epoch_key(company_id))
+            if company_id is not None
+            else 0
+        )
         return (g_ver, c_ver)
 
     @staticmethod
@@ -117,23 +121,28 @@ class PermissionService:
             ]
 
         # Sin contexto de empresa explícito: roles globales/legados directos (UserRole)
+        is_staff = getattr(user, "is_staff", False)
         roles = []
         if hasattr(user, "user_roles"):
             if (
                 hasattr(user, "_prefetched_objects_cache")
                 and "user_roles" in user._prefetched_objects_cache
             ):
-                roles = [ur.role for ur in user.user_roles.all() if ur.role.is_active]
-            else:
                 roles = [
                     ur.role
-                    for ur in user.user_roles.filter(
-                        role__is_active=True
-                    ).select_related("role")
+                    for ur in user.user_roles.all()
+                    if ur.role.is_active
+                    and (not is_staff or ur.role.company_id is None)
                 ]
+            else:
+                qs = user.user_roles.filter(role__is_active=True)
+                if is_staff:
+                    qs = qs.filter(role__company__isnull=True)
+                roles = [ur.role for ur in qs.select_related("role")]
 
-        # Solo si no posee UserRoles ni contexto explícito de empresa, recolectar roles de membresías activas
-        if not roles and hasattr(user, "memberships"):
+        # Personal interno SaaS (is_staff) nunca hereda permisos de membresías ERP
+        # cuando opera sin contexto de empresa.
+        if not roles and not is_staff and hasattr(user, "memberships"):
             roles = [
                 m.role
                 for m in user.memberships.filter(
@@ -175,8 +184,13 @@ class PermissionService:
 
         timeout = getattr(settings, "CACHE_TIMEOUTS", {}).get("permissions", 600)
 
+        from apps.saas_admin.constants import SAAS_PERMISSION_CODES
+
         if user.is_superuser:
             val = {code: True for code in SecurityRegistry.get_all_security_codes()}
+            if company_id is None:
+                for scode in SAAS_PERMISSION_CODES:
+                    val[scode] = True
             cache.set(cache_key, val, timeout=timeout)
             cache.set(ver_key, current_ver, timeout=timeout)
             return val
@@ -190,6 +204,18 @@ class PermissionService:
             for code in all_codes:
                 if PermissionService.role_grants_permission(role, code):
                     effective[code] = True
+
+        # Evaluar permisos administrativos SaaS únicamente fuera de contexto tenant
+        # y estrictamente sobre roles globales de sistema (company=None) para staff interno.
+        if company_id is None and getattr(user, "is_staff", False):
+            global_roles = [
+                r for r in active_roles if getattr(r, "company_id", None) is None
+            ]
+            for scode in SAAS_PERMISSION_CODES:
+                effective[scode] = any(
+                    PermissionService.role_grants_permission(role, scode)
+                    for role in global_roles
+                )
 
         # Filtrar por módulos contratados por la empresa (Entitlements)
         if company_id is not None:
@@ -308,3 +334,19 @@ class PermissionService:
         """Verifica que el usuario posee al menos un permiso efectivo."""
 
         return any(effective_permissions.values())
+
+    @staticmethod
+    def has_any_saas_permission(user: User) -> bool:
+        """Verifica que el usuario interno posee al menos un permiso saas.* efectivo."""
+
+        if not user or not getattr(user, "is_active", False):
+            return False
+        if getattr(user, "is_superuser", False):
+            return True
+        if not getattr(user, "is_staff", False):
+            return False
+
+        effective = PermissionService.get_effective_permissions(user, company_id=None)
+        return any(
+            granted and code.startswith("saas.") for code, granted in effective.items()
+        )

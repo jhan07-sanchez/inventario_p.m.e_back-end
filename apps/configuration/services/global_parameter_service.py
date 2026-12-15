@@ -2,12 +2,14 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Optional
 
-from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from apps.configuration.dto import GlobalParameterCreateDto, GlobalParameterUpdateDto
 from apps.configuration.models import ConfigurationAudit, GlobalParameter
+from apps.configuration.services.configuration_cache_service import (
+    ConfigurationCacheService,
+)
 from apps.core.exceptions.custom_exceptions import (
     GlobalParameterAlreadyExistsException,
     GlobalParameterInactiveException,
@@ -184,8 +186,7 @@ class GlobalParameterService(BaseService[GlobalParameter]):
             reason="Creación inicial del parámetro.",
         )
 
-        cache_key = f"global_param_{norm_key}"
-        cache.delete(cache_key)
+        ConfigurationCacheService.invalidate_global_parameter(norm_key)
 
         return parameter
 
@@ -252,8 +253,7 @@ class GlobalParameterService(BaseService[GlobalParameter]):
                 reason=reason,
             )
 
-        param_key = parameter.key
-        cache.delete(f"global_param_{param_key}")
+        ConfigurationCacheService.invalidate_global_parameter(parameter.key)
         return parameter
 
     @staticmethod
@@ -268,8 +268,7 @@ class GlobalParameterService(BaseService[GlobalParameter]):
             raise GlobalParameterInactiveException()
 
         GlobalParameterService().delete(parameter)
-        param_key = parameter.key
-        cache.delete(f"global_param_{param_key}")
+        ConfigurationCacheService.invalidate_global_parameter(parameter.key)
 
         # Registrar auditoría de desactivación
         ConfigurationAudit.objects.create(
@@ -294,8 +293,7 @@ class GlobalParameterService(BaseService[GlobalParameter]):
             return parameter
 
         restored = GlobalParameterService().restore(parameter)
-        param_key = restored.key
-        cache.delete(f"global_param_{param_key}")
+        ConfigurationCacheService.invalidate_global_parameter(restored.key)
 
         # Registrar auditoría de restauración
         ConfigurationAudit.objects.create(

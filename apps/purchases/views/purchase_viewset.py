@@ -234,7 +234,9 @@ class PurchaseViewSet(BaseViewSet):
 
             try:
                 company_id = self.get_company_id(request)
-                if company_id is None and not getattr(request.user, "is_superuser", False):
+                if company_id is None and not getattr(
+                    request.user, "is_superuser", False
+                ):
                     return self.error_response(
                         message="Se requiere una empresa activa para crear compras.",
                         code="COMPANY_REQUIRED",
@@ -409,25 +411,30 @@ class PurchaseViewSet(BaseViewSet):
     )
     def confirm(self, request, pk=None):
         """
-        Confirma una compra (DRAFT -> PENDING) con verificación tenant.
+        Confirma una compra (DRAFT -> PENDING) con verificación tenant e idempotencia.
         """
         purchase = self.get_object()
 
-        try:
-            PurchaseService.confirm_purchase(purchase)
-            serializer = PurchaseRetrieveSerializer(purchase)
+        def _execute():
+            try:
+                confirmed = PurchaseService.confirm_purchase(purchase)
+                serializer = PurchaseRetrieveSerializer(confirmed)
 
-            return self.success_response(
-                message="Compra confirmada con éxito.",
-                code="PURCHASE_CONFIRMED",
-                data=serializer.data,
-                status_code=status.HTTP_200_OK,
-            )
-        except ValidationError as exception:
-            return self.handle_validation_error(
-                exception,
-                message="No fue posible confirmar la compra.",
-            )
+                return self.success_response(
+                    message="Compra confirmada con éxito.",
+                    code="PURCHASE_CONFIRMED",
+                    data=serializer.data,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible confirmar la compra.",
+                )
+
+        return self.run_idempotent(
+            request, f"purchases.confirm.{purchase.pk}", _execute
+        )
 
     @purchase_receive_schema
     @action(
@@ -443,9 +450,7 @@ class PurchaseViewSet(BaseViewSet):
 
         def _execute():
             try:
-                received = PurchaseService.receive_purchase(
-                    purchase, user=request.user
-                )
+                received = PurchaseService.receive_purchase(purchase, user=request.user)
                 serializer = PurchaseRetrieveSerializer(received)
 
                 return self.success_response(
@@ -526,9 +531,7 @@ class PurchaseViewSet(BaseViewSet):
                     message="No fue posible cancelar la compra.",
                 )
 
-        return self.run_idempotent(
-            request, f"purchases.cancel.{purchase.pk}", _execute
-        )
+        return self.run_idempotent(request, f"purchases.cancel.{purchase.pk}", _execute)
 
     @purchase_pay_schema
     @action(
@@ -547,10 +550,12 @@ class PurchaseViewSet(BaseViewSet):
             serializer.is_valid(raise_exception=True)
 
             try:
+                company_id = self.get_company_id(request)
                 result = PurchasePaymentService.pay_purchase(
                     purchase_id=purchase.pk,
                     dto=serializer.to_dto(),
                     user=request.user,
+                    company_id=company_id,
                 )
                 return self.success_response(
                     message="Pago a proveedor registrado correctamente.",
@@ -577,9 +582,12 @@ class PurchaseViewSet(BaseViewSet):
         Obtiene el historial y estado consolidado de pagos de una compra.
         """
         purchase = self.get_object()
+        company_id = self.get_company_id(request) or getattr(
+            purchase, "company_id", None
+        )
         summary = PurchasePaymentService.get_purchase_payment_summary(
             purchase.pk,
-            company_id=getattr(purchase, "company_id", None),
+            company_id=company_id,
         )
         return self.success_response(
             message="Pagos de la compra obtenidos con éxito.",

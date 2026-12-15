@@ -249,7 +249,9 @@ class CashSessionSelector(BaseSelector[CashSession]):
 
         if company_id is not None:
             open_sessions = open_sessions.filter(company_id=company_id)
-            today_movements = today_movements.filter(cash_session__company_id=company_id)
+            today_movements = today_movements.filter(
+                cash_session__company_id=company_id
+            )
             closed_today = closed_today.filter(company_id=company_id)
         elif not allow_all:
             open_sessions = open_sessions.none()

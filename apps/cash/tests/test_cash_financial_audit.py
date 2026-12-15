@@ -23,6 +23,7 @@ from apps.core.exceptions.custom_exceptions import (
     CashSessionClosedException,
     InsufficientCashException,
 )
+from apps.finance.models.financial_account import FinancialAccount
 from apps.products.models import Product
 from apps.purchases.dto.purchase_dto import (
     PurchaseCreateDTO,
@@ -87,7 +88,13 @@ class CashFinancialAuditTests(TestCase):
             max_users=10,
             max_products=1000,
             max_invoices_per_month=1000,
-            enabled_modules=["cash", "purchases", "products", "categories", "suppliers"],
+            enabled_modules=[
+                "cash",
+                "purchases",
+                "products",
+                "categories",
+                "suppliers",
+            ],
             is_active=True,
         )
         SubscriptionService.assign_or_renew_plan(
@@ -116,6 +123,14 @@ class CashFinancialAuditTests(TestCase):
             category=self.category,
             purchase_price=Decimal("500.00"),
             sale_price=Decimal("1000.00"),
+        )
+        self.bank_account = FinancialAccount.objects.create(
+            company=self.company,
+            name="Banco Principal Auditoría",
+            account_type=FinancialAccount.AccountType.BANK,
+            account_number="123456789",
+            initial_balance=Decimal("5000.00"),
+            current_balance=Decimal("5000.00"),
         )
 
     def test_recalculation_on_close_corrects_expected_balance(self):
@@ -393,6 +408,7 @@ class CashFinancialAuditTests(TestCase):
         pay_dto = PurchasePayDTO(
             amount=Decimal("1000.00"),
             payment_method=PaymentMethod.TRANSFER,
+            financial_account_id=self.bank_account.pk,
             reference="TR-998877",
         )
         result = PurchasePaymentService.pay_purchase(
@@ -516,6 +532,7 @@ class CashFinancialAuditTests(TestCase):
         pay_dto_1 = PurchasePayDTO(
             amount=Decimal("400.00"),
             payment_method=PaymentMethod.TRANSFER,
+            financial_account_id=self.bank_account.pk,
             reference="TR-ABONO-1",
         )
         PurchasePaymentService.pay_purchase(purchase.pk, pay_dto_1, self.user)
@@ -531,6 +548,7 @@ class CashFinancialAuditTests(TestCase):
         pay_dto_2 = PurchasePayDTO(
             amount=Decimal("600.00"),
             payment_method=PaymentMethod.TRANSFER,
+            financial_account_id=self.bank_account.pk,
             reference="TR-ABONO-2",
         )
         PurchasePaymentService.pay_purchase(purchase.pk, pay_dto_2, self.user)

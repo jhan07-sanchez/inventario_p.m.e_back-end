@@ -100,3 +100,37 @@ class InvoiceTemplateSelector(BaseSelector[InvoiceTemplate]):
 
         cache.set(cache_key, val, timeout=3600)  # 1 hora
         return val
+
+    @staticmethod
+    def resolve_active_template(
+        document_type: str, company_id: int | None = None
+    ) -> InvoiceTemplate | None:
+        """
+        Resuelve la plantilla activa para un tipo documental y empresa.
+
+        Orden: default de la empresa → activa de la empresa → default global
+        → activa global. Nunca retorna plantillas de otra empresa.
+        """
+        if not company_id:
+            from apps.core.context import get_current_company_id
+
+            company_id = get_current_company_id()
+
+        default = InvoiceTemplateSelector.get_default_template(
+            document_type, company_id=company_id
+        )
+        if default is not None:
+            return default
+
+        qs = (
+            InvoiceTemplateSelector()
+            .get_queryset(allow_all=True)
+            .filter(document_type=document_type, is_active=True)
+            .order_by("-is_default", "name")
+        )
+        if company_id:
+            company_template = qs.filter(company_id=company_id).first()
+            if company_template is not None:
+                return company_template
+            return qs.filter(company__isnull=True).first()
+        return qs.filter(company__isnull=True).first()

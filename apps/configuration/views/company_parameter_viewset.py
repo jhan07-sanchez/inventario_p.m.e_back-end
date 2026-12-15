@@ -141,9 +141,7 @@ class CompanyParameterViewSet(BaseViewSet):
         Obtiene el detalle de un parámetro empresarial por ID con verificación de tenant.
         """
         company_id = self.get_company_id(request)
-        param = CompanyParameterSelector.get_by_id(
-            param_id=pk, company_id=company_id
-        )
+        param = CompanyParameterSelector.get_by_id(param_id=pk, company_id=company_id)
         serializer = CompanyParameterSerializer(param)
         return self.success_response(
             message="Parámetro de empresa obtenido correctamente.",
@@ -227,6 +225,8 @@ class CompanyParameterViewSet(BaseViewSet):
                 for k, v in COMPANY_PARAMETERS_CATALOG.items()
                 if v.get("category") == cat_key
             }
+            if not params_in_cat:
+                continue
             catalog_result.append(
                 {
                     "category": cat_key,
@@ -304,9 +304,7 @@ class CompanyParameterViewSet(BaseViewSet):
         Actualiza completamente un parámetro empresarial existente.
         """
         company_id = self.get_company_id(request)
-        param = CompanyParameterSelector.get_by_id(
-            param_id=pk, company_id=company_id
-        )
+        param = CompanyParameterSelector.get_by_id(param_id=pk, company_id=company_id)
         serializer = CompanyParameterUpdateSerializer(param, data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -333,9 +331,7 @@ class CompanyParameterViewSet(BaseViewSet):
         Actualiza parcialmente un parámetro empresarial existente.
         """
         company_id = self.get_company_id(request)
-        param = CompanyParameterSelector.get_by_id(
-            param_id=pk, company_id=company_id
-        )
+        param = CompanyParameterSelector.get_by_id(param_id=pk, company_id=company_id)
         serializer = CompanyParameterUpdateSerializer(
             param, data=request.data, partial=True
         )
@@ -364,9 +360,7 @@ class CompanyParameterViewSet(BaseViewSet):
         Desactiva lógicamente un parámetro empresarial (retoma valor global).
         """
         company_id = self.get_company_id(request)
-        param = CompanyParameterSelector.get_by_id(
-            param_id=pk, company_id=company_id
-        )
+        param = CompanyParameterSelector.get_by_id(param_id=pk, company_id=company_id)
 
         try:
             CompanyParameterService.deactivate_parameter(param, user=request.user)

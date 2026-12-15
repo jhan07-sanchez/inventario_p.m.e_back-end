@@ -45,7 +45,9 @@ class CashSessionService(BaseService[CashSession]):
             raise CashRegisterNotFoundException()
 
         if company_id is not None:
-            ensure_belongs_to_company(register, company_id, label="La caja registradora")
+            ensure_belongs_to_company(
+                register, company_id, label="La caja registradora"
+            )
         else:
             company_id = getattr(register, "company_id", None)
 

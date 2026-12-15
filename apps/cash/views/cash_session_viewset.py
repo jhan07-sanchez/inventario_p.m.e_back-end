@@ -191,7 +191,9 @@ class CashSessionViewSet(BaseGenericViewSet):
                     status_code=status.HTTP_200_OK,
                 )
             except ValidationError as e:
-                return self.handle_validation_error(e, "Error al cerrar sesión de caja.")
+                return self.handle_validation_error(
+                    e, "Error al cerrar sesión de caja."
+                )
 
         return self.run_idempotent(request, f"cash.close.{session.pk}", _execute)
 

@@ -15,6 +15,7 @@ from apps.core.exceptions import (
     TenantNotFoundException,
 )
 from apps.core.models.audit_log import AuditLog
+from apps.core.security.services.permission_service import PermissionService
 from apps.saas_admin.dto.impersonation_dto import (
     ImpersonationRequestDTO,
     ImpersonationResultDTO,
@@ -51,14 +52,24 @@ class ImpersonationService:
         """
         Genera una sesión de soporte temporal para acceder en nombre del usuario objetivo de la empresa.
         """
-        # 1. Validación de privilegios del actor
-        if (
-            not admin_user
-            or not getattr(admin_user, "is_authenticated", False)
-            or not admin_user.is_superuser
-        ):
+        # 1. Validación de privilegios del actor (Superadmin o Soporte con permiso saas.tenants.impersonate)
+        is_authorized_actor = bool(
+            admin_user
+            and getattr(admin_user, "is_authenticated", False)
+            and admin_user.is_active
+            and (
+                admin_user.is_superuser
+                or (
+                    admin_user.is_staff
+                    and PermissionService.user_has_permission(
+                        admin_user, "saas.tenants.impersonate", company_id=None
+                    )
+                )
+            )
+        )
+        if not is_authorized_actor:
             raise PermissionDenied(
-                "Se requieren privilegios de Superadministrador para iniciar impersonación."
+                "No posee autorización para iniciar sesiones de soporte por impersonación."
             )
 
         # 2. Validación de no-encadenamiento
@@ -76,8 +87,8 @@ class ImpersonationService:
             company=company, target_user_id=dto.target_user_id
         )
 
-        # 5. Prohibición de impersonar superusuarios
-        if target_user.is_superuser:
+        # 5. Prohibición de impersonar superusuarios o personal interno SaaS
+        if target_user.is_superuser or target_user.is_staff:
             raise CannotImpersonateSuperuserException()
 
         # 6. Generación del Access Token temporal con claims criptográficos

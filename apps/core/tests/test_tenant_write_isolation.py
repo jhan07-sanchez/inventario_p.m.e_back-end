@@ -37,7 +37,13 @@ class TenantWriteIsolationTests(TestCase):
             max_users=10,
             max_products=500,
             max_invoices_per_month=500,
-            enabled_modules=["categories", "products", "customers", "suppliers", "inventory"],
+            enabled_modules=[
+                "categories",
+                "products",
+                "customers",
+                "suppliers",
+                "inventory",
+            ],
             is_active=True,
         )
 

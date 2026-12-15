@@ -47,7 +47,27 @@ class InventoryService(BaseService[Inventory]):
         if Inventory.objects.filter(product=product).exists():
             raise ValidationError("El producto ya tiene un registro de inventario.")
 
-        instance = InventoryService().create(**data)
+        create_data = dict(data)
+        resolved_company_id = company_id or getattr(product, "company_id", None)
+        if create_data.get("minimum_stock") is None:
+            from apps.configuration.services.company_parameter_service import (
+                CompanyParameterService,
+            )
+
+            default_min_stock = CompanyParameterService.get_typed_value(
+                "MIN_STOCK_ALERT",
+                company_id=resolved_company_id,
+                default=5,
+            )
+            min_stock_val = Decimal(str(default_min_stock or 0))
+            max_stock_val = create_data.get("maximum_stock")
+            if max_stock_val is not None and min_stock_val > Decimal(
+                str(max_stock_val)
+            ):
+                min_stock_val = Decimal(str(max_stock_val))
+            create_data["minimum_stock"] = min_stock_val
+
+        instance = InventoryService().create(**create_data)
         DashboardMetricsService.invalidate_inventory_cache(
             company_id=getattr(product, "company_id", None)
         )
@@ -217,13 +237,20 @@ class InventoryService(BaseService[Inventory]):
             CompanyParameterService,
         )
 
-        allow_negative = CompanyParameterService.get_typed_value(
-            "ALLOW_NEGATIVE_STOCK",
-            company_id=company_id,
-            default=False,
+        inv_settings = CompanyParameterService.get_company_settings_bundle(
+            company_id,
+            ("ALLOW_NEGATIVE_STOCK", "STOCK_VALIDATION_ENABLED"),
+        )
+        allow_negative = bool(inv_settings.get("ALLOW_NEGATIVE_STOCK", False))
+        stock_validation_enabled = bool(
+            inv_settings.get("STOCK_VALIDATION_ENABLED", True)
         )
 
-        if not allow_negative and quantity > previous_stock:
+        if (
+            stock_validation_enabled
+            and not allow_negative
+            and quantity > previous_stock
+        ):
             raise ValidationError("No hay suficiente stock disponible.")
 
         new_stock = previous_stock - quantity

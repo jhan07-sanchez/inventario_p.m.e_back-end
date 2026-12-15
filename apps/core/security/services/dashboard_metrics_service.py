@@ -9,7 +9,18 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache as django_cache
-from django.db.models import Case, Count, F, IntegerField, Q, Sum, Value, When
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    F,
+    IntegerField,
+    OuterRef,
+    Q,
+    Sum,
+    Value,
+    When,
+)
 from django.db.models.functions import TruncDate, TruncMonth
 from django.utils import timezone
 
@@ -280,7 +291,9 @@ class DashboardMetricsService:
                     cache[key] = purch_pend_qs.count()
 
                 elif key == "inventory_total_value":
-                    inv_val_qs = Inventory.objects.all()
+                    inv_val_qs = Inventory.objects.filter(
+                        is_active=True, product__is_active=True
+                    )
                     if company_id is not None:
                         inv_val_qs = inv_val_qs.filter(product__company_id=company_id)
                     val = inv_val_qs.aggregate(
@@ -600,9 +613,18 @@ class DashboardMetricsService:
                     if company_id is not None:
                         sales_latest_qs = sales_latest_qs.filter(company_id=company_id)
 
-                    sales = sales_latest_qs.select_related("customer").order_by(
-                        "-updated_at"
-                    )[:5]
+                    from apps.invoices.models import Invoice
+
+                    formal_invoice_qs = Invoice.objects.filter(
+                        sale_id=OuterRef("pk"),
+                        document_type="SALE_INVOICE",
+                        status="ISSUED",
+                    )
+                    sales = (
+                        sales_latest_qs.select_related("customer")
+                        .annotate(has_formal_invoice=Exists(formal_invoice_qs))
+                        .order_by("-updated_at")[:5]
+                    )
                     items = []
                     for sale_obj in sales:
                         customer_name = "Consumidor Final"
@@ -622,7 +644,7 @@ class DashboardMetricsService:
 
                         doc_prefix = (
                             "Factura"
-                            if sale_obj.sale_type == Sale.SaleType.ADMIN
+                            if getattr(sale_obj, "has_formal_invoice", False)
                             else "POS"
                         )
 

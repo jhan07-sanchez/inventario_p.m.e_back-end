@@ -1,6 +1,7 @@
 from rest_framework.permissions import BasePermission
 
 from apps.core.security.services.permission_service import PermissionService
+from apps.core.tenant import resolve_authorized_company_id
 
 
 class BaseRolePermission(BasePermission):
@@ -43,4 +44,7 @@ class BaseRolePermission(BasePermission):
         perm_code = self.LEGACY_PERMISSION_MAP.get(
             self.required_permission, self.required_permission
         )
-        return PermissionService.user_has_permission(request.user, perm_code)
+        company_id = resolve_authorized_company_id(request)
+        return PermissionService.user_has_permission(
+            request.user, perm_code, company_id=company_id
+        )

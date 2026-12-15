@@ -1,11 +1,15 @@
 from typing import Any, Optional
 
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
 from apps.company_info.models import CompanyInfo
 from apps.saas_admin.dto.impersonation_dto import ImpersonationRequestDTO
 from apps.saas_admin.dto.tenant_action_dto import TenantActionDto
 from apps.subscriptions.models import Plan, Subscription, SubscriptionPayment
+
+User = get_user_model()
 
 
 class PlanSummarySerializer(serializers.ModelSerializer):
@@ -83,6 +87,9 @@ class TenantListSerializer(serializers.ModelSerializer):
             "tax_id",
             "email",
             "phone",
+            "address",
+            "city",
+            "country",
             "status",
             "status_display",
             "owner",
@@ -170,6 +177,7 @@ class TenantDetailSerializer(serializers.Serializer):
     all_subscriptions = SubscriptionSummarySerializer(many=True, read_only=True)
     recent_payments = PaymentSummarySerializer(many=True, read_only=True)
     active_members_count = serializers.IntegerField(read_only=True)
+    usage_metrics = serializers.DictField(read_only=True, required=False)
 
     def get_owner(self, obj: dict[str, Any]) -> Optional[dict[str, Any]]:
         owner = obj.get("owner")
@@ -269,3 +277,151 @@ class GlobalMetricsSerializer(serializers.Serializer):
         required=False,
         default=list,
     )
+
+
+class TenantCreateSerializer(serializers.Serializer):
+    """
+    Validador estricto para el aprovisionamiento atómico de una nueva empresa (Tenant).
+    Incluye datos fiscales de la organización, plan/suscripción inicial y usuario propietario.
+    """
+
+    business_name = serializers.CharField(min_length=2, max_length=200, required=True)
+    trade_name = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default=""
+    )
+    tax_id = serializers.CharField(min_length=3, max_length=50, required=True)
+    email = serializers.EmailField(required=True)
+    phone = serializers.CharField(
+        max_length=30, required=False, allow_blank=True, default=""
+    )
+    mobile = serializers.CharField(
+        max_length=30, required=False, allow_blank=True, default=""
+    )
+    address = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, default=""
+    )
+    city = serializers.CharField(
+        max_length=100, required=False, allow_blank=True, default=""
+    )
+    state = serializers.CharField(
+        max_length=100, required=False, allow_blank=True, default=""
+    )
+    country = serializers.CharField(
+        max_length=100, required=False, allow_blank=True, default="Colombia"
+    )
+    website = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, default=""
+    )
+    receipt_footer = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default=""
+    )
+
+    plan_id = serializers.IntegerField(min_value=1, required=True)
+    subscription_status = serializers.ChoiceField(
+        choices=[Subscription.Status.TRIAL, Subscription.Status.ACTIVE],
+        required=False,
+        default=Subscription.Status.TRIAL,
+    )
+    duration_days = serializers.IntegerField(
+        min_value=1,
+        max_value=3650,
+        required=False,
+    )
+    notes = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default=""
+    )
+
+    owner_first_name = serializers.CharField(
+        min_length=1, max_length=150, required=True
+    )
+    owner_last_name = serializers.CharField(min_length=1, max_length=150, required=True)
+    owner_username = serializers.CharField(min_length=3, max_length=150, required=True)
+    owner_email = serializers.EmailField(required=True)
+    owner_document_number = serializers.CharField(
+        min_length=3, max_length=50, required=True
+    )
+    owner_phone = serializers.CharField(
+        max_length=20, required=False, allow_blank=True, default=""
+    )
+    owner_password = serializers.CharField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+        style={"input_type": "password"},
+    )
+
+    def validate_tax_id(self, value: str) -> str:
+        val = value.strip()
+        if CompanyInfo.objects.filter(tax_id__iexact=val).exists():
+            raise serializers.ValidationError(
+                "Ya existe una empresa registrada con este NIT / identificación fiscal."
+            )
+        return val
+
+    def validate_plan_id(self, value: int) -> int:
+        if not Plan.objects.filter(id_plan=value, is_active=True).exists():
+            raise serializers.ValidationError(
+                "El plan comercial seleccionado no existe o está inactivo."
+            )
+        return value
+
+    def validate_owner_username(self, value: str) -> str:
+        val = value.strip()
+        if User.objects.filter(username__iexact=val).exists():
+            raise serializers.ValidationError(
+                "El nombre de usuario del propietario ya está registrado."
+            )
+        return val
+
+    def validate_owner_email(self, value: str) -> str:
+        val = value.strip().lower()
+        if User.objects.filter(email__iexact=val).exists():
+            raise serializers.ValidationError(
+                "El correo del propietario ya está registrado en la plataforma."
+            )
+        return val
+
+    def validate_owner_document_number(self, value: str) -> str:
+        val = value.strip()
+        if User.objects.filter(document_number=val).exists():
+            raise serializers.ValidationError(
+                "El documento del propietario ya se encuentra registrado."
+            )
+        return val
+
+    def validate_owner_password(self, value: str) -> str:
+        val = (value or "").strip()
+        if val:
+            validate_password(val)
+        return val
+
+
+class TenantUpdateSerializer(serializers.Serializer):
+    """Validador para edición administrativa de los datos generales de una empresa."""
+
+    business_name = serializers.CharField(min_length=2, max_length=200, required=False)
+    trade_name = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    tax_id = serializers.CharField(min_length=3, max_length=50, required=False)
+    email = serializers.EmailField(required=False)
+    phone = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    mobile = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    address = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    city = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    state = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    country = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    website = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    receipt_footer = serializers.CharField(
+        max_length=500, required=False, allow_blank=True
+    )
+
+    def validate_tax_id(self, value: str) -> str:
+        val = value.strip()
+        company_id = self.context.get("company_id")
+        qs = CompanyInfo.objects.filter(tax_id__iexact=val)
+        if company_id:
+            qs = qs.exclude(id_company=company_id)
+        if qs.exists():
+            raise serializers.ValidationError(
+                "Ya existe otra empresa registrada con este NIT."
+            )
+        return val

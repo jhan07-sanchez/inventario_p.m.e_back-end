@@ -19,6 +19,7 @@ from apps.categories.models.category import Category
 from apps.company_info.models import CompanyInfo
 from apps.core.enums import PaymentMethod, PaymentStatus
 from apps.core.exceptions.custom_exceptions import BusinessException
+from apps.customers.models import Customer
 from apps.inventory.models import Inventory
 from apps.invoices.models import InvoiceTemplate
 from apps.products.models import Product
@@ -347,6 +348,14 @@ class CashSaleFinancialFlowTests(TestCase):
         )
         UserRole.objects.create(user=self.user, role=self.role)
 
+        # Cliente válido para pruebas de ventas a crédito
+        self.customer = Customer.objects.create(
+            document_type=Customer.DocumentType.CC,
+            document_number="30000001",
+            first_name="Cliente",
+            last_name="Cartera",
+        )
+
         # Plantilla obligatoria para emisión de facturas/tickets
         self.template = InvoiceTemplate.objects.create(
             name="Plantilla Estándar de Venta",
@@ -474,6 +483,7 @@ class CashSaleFinancialFlowTests(TestCase):
         initial_balance = self.session.expected_balance
 
         credit_sale_dto = SaleCreateDto(
+            customer_id=self.customer.pk,
             details=(
                 SaleDetailDto(
                     product_id=self.product.pk,
@@ -536,7 +546,9 @@ class CashSaleFinancialFlowTests(TestCase):
         self.assertEqual(payment.status, PaymentStatus.COMPLETED)
 
         # Cancelación de la venta
-        cancelled_sale = SaleService.cancel_sale(sale, self.user)
+        cancelled_sale = SaleService.cancel_sale(
+            sale, self.user, reason="Anulación por prueba unitaria de caja"
+        )
 
         self.assertEqual(cancelled_sale.status, Sale.SaleStatus.CANCELLED)
 

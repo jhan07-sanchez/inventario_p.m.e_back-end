@@ -2,7 +2,13 @@ from decimal import Decimal
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.test import TestCase
+from django.test import (
+    Client,
+    SimpleTestCase,
+    TestCase,
+    TransactionTestCase,
+    override_settings,
+)
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -37,6 +43,117 @@ from apps.suppliers.models import Supplier
 from apps.users.models import CompanyMembership, Role, User, UserRole
 
 
+class CorsPreflightIntegrationTests(SimpleTestCase):
+    @override_settings(CORS_ALLOW_ALL_ORIGINS=True)
+    def test_quick_sale_preflight_allows_idempotency_key(self):
+        response = Client().options(
+            "/api/v1/sales/quick-sale/",
+            HTTP_ORIGIN="http://localhost",
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS=(
+                "authorization,content-type,idempotency-key,x-company-id"
+            ),
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        allowed_headers = {
+            header.strip().lower()
+            for header in response["Access-Control-Allow-Headers"].split(",")
+        }
+        self.assertIn("idempotency-key", allowed_headers)
+
+
+class IdempotencyConcurrencyIntegrationTests(TransactionTestCase):
+    def test_concurrent_requests_with_same_key_run_side_effect_once(self):
+        from threading import Event, Lock, Thread
+
+        from django.db import close_old_connections
+        from rest_framework.response import Response
+        from rest_framework.test import APIRequestFactory
+
+        from apps.core.services.idempotency_service import IdempotencyService
+
+        user = User.objects.create_user(
+            username="idempotency_concurrency_user",
+            password="Password123!",
+            email="idempotency-concurrency@example.com",
+            document_number="99001001",
+        )
+        request_factory = APIRequestFactory()
+
+        def make_request():
+            request = request_factory.post(
+                "/api/v1/sales/quick-sale/",
+                {"details": [{"product_id": 1, "quantity": "1.00"}]},
+                format="json",
+                HTTP_IDEMPOTENCY_KEY="concurrent-quick-sale-key",
+            )
+            request.user = user
+            return request
+
+        handler_entered = Event()
+        release_handler = Event()
+        handler_lock = Lock()
+        handler_calls = 0
+        first_responses = []
+
+        def first_handler():
+            nonlocal handler_calls
+            with handler_lock:
+                handler_calls += 1
+            handler_entered.set()
+            if not release_handler.wait(timeout=5):
+                raise TimeoutError("Concurrent idempotency test timed out.")
+            return Response({"success": True}, status=201)
+
+        def execute_first_request():
+            close_old_connections()
+            try:
+                first_responses.append(
+                    IdempotencyService.execute(
+                        request=make_request(),
+                        scope="sales.quick_sale",
+                        company_id=None,
+                        handler=first_handler,
+                        required=True,
+                    )
+                )
+            finally:
+                close_old_connections()
+
+        first_thread = Thread(target=execute_first_request)
+        first_thread.start()
+        self.assertTrue(handler_entered.wait(timeout=5))
+
+        concurrent_response = IdempotencyService.execute(
+            request=make_request(),
+            scope="sales.quick_sale",
+            company_id=None,
+            handler=lambda: Response({"unexpected": True}, status=201),
+            required=True,
+        )
+        release_handler.set()
+        first_thread.join(timeout=5)
+
+        self.assertFalse(first_thread.is_alive())
+        self.assertEqual(len(first_responses), 1)
+        self.assertEqual(first_responses[0].status_code, 201)
+        self.assertEqual(concurrent_response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(concurrent_response.data["code"], "IDEMPOTENCY_IN_PROGRESS")
+        self.assertEqual(handler_calls, 1)
+
+        replay = IdempotencyService.execute(
+            request=make_request(),
+            scope="sales.quick_sale",
+            company_id=None,
+            handler=lambda: Response({"unexpected": True}, status=201),
+            required=True,
+        )
+        self.assertEqual(replay.status_code, 201)
+        self.assertEqual(replay.headers.get("X-Idempotency-Replayed"), "true")
+        self.assertEqual(handler_calls, 1)
+
+
 class ForensicSecurityHardeningTests(TestCase):
     """
     Suite integral de verificación forense:
@@ -59,7 +176,9 @@ class ForensicSecurityHardeningTests(TestCase):
 
     def setUp(self):
         cache.clear()
-        self.all_perms = {code: True for code in SecurityRegistry.get_all_permission_codes()}
+        self.all_perms = {
+            code: True for code in SecurityRegistry.get_all_permission_codes()
+        }
         self.all_modules = [mod.module_id for mod in SecurityRegistry.get_all_modules()]
         self.plan = Plan.objects.create(
             code="ENTERPRISE_TEST",
@@ -734,7 +853,11 @@ class ForensicSecurityHardeningTests(TestCase):
         # Usuario no-superusuario no puede mutar GlobalParameter
         res_gp = self.client_a.post(
             reverse("global-parameters-list"),
-            {"key": "EVIL_KEY", "value": "true", "data_type": GlobalParameter.DataType.BOOLEAN},
+            {
+                "key": "EVIL_KEY",
+                "value": "true",
+                "data_type": GlobalParameter.DataType.BOOLEAN,
+            },
             format="json",
         )
         self.assertEqual(res_gp.status_code, status.HTTP_403_FORBIDDEN)
@@ -802,9 +925,7 @@ class ForensicSecurityHardeningTests(TestCase):
         self.assertEqual(res2.status_code, status.HTTP_201_CREATED)
         self.assertEqual(res2.headers.get("X-Idempotency-Replayed"), "true")
         self.assertEqual(res2.data["data"]["id_sale"], sale_id_1)
-        self.assertEqual(
-            Sale.all_objects.filter(company=self.company_a).count(), 1
-        )
+        self.assertEqual(Sale.all_objects.filter(company=self.company_a).count(), 1)
 
         # Idempotencia en completar venta -> descuenta stock UNA sola vez ante reintentos
         complete_url = reverse("sales-complete", kwargs={"pk": sale_id_1})
@@ -900,8 +1021,311 @@ class ForensicSecurityHardeningTests(TestCase):
         self.assertEqual(fm2.status_code, status.HTTP_201_CREATED)
         self.assertEqual(fm2.headers.get("X-Idempotency-Replayed"), "true")
         self.acc_a1.refresh_from_db()
-        self.assertEqual(self.acc_a1.current_balance, balance_before + Decimal("250.00"))
-        self.assertTrue(IdempotencyKey.objects.filter(idempotency_key="fm-key-1").exists())
+        self.assertEqual(
+            self.acc_a1.current_balance, balance_before + Decimal("250.00")
+        )
+        self.assertTrue(
+            IdempotencyKey.objects.filter(idempotency_key="fm-key-1").exists()
+        )
+
+    def test_quick_sale_requires_idempotency_and_returns_persisted_document(self):
+        """Quick sale rejects missing customer/keys and replays without repeating side effects."""
+        quick_sale_url = reverse("sales-quick-sale")
+        payload = {
+            "customer_id": None,
+            "payment_method": PaymentMethod.CASH,
+            "amount_received": "500.00",
+            "generate_invoice": False,
+            "details": [
+                {
+                    "product_id": self.prod_a.pk,
+                    "quantity": "1.00",
+                    "unit_price": "150.00",
+                }
+            ],
+        }
+
+        missing_key = self.client_a.post(
+            quick_sale_url,
+            payload,
+            format="json",
+        )
+        self.assertEqual(missing_key.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(missing_key.data["code"], "IDEMPOTENCY_KEY_REQUIRED")
+        self.assertFalse(Sale.objects.filter(company=self.company_a).exists())
+
+        stock_before = self.inv_a.current_stock
+        payments_before = Payment.objects.filter(sale__company=self.company_a).count()
+        from apps.cash.models.cash_movement import CashMovement
+
+        cash_movements_before = CashMovement.objects.filter(
+            cash_session=self.sess_a
+        ).count()
+        financial_movements_before = FinancialMovement.objects.filter(
+            account__company=self.company_a
+        ).count()
+
+        first = self.client_a.post(
+            quick_sale_url,
+            payload,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="quick-sale-replay-001",
+        )
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        sale_id = first.data["data"]["id_sale"]
+        documents = first.data["data"]["invoices_summary"]
+        self.assertEqual(len(documents), 1)
+        self.assertEqual(documents[0]["document_type"], Invoice.DocumentType.POS_TICKET)
+
+        replay = self.client_a.post(
+            quick_sale_url,
+            payload,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="quick-sale-replay-001",
+        )
+        self.assertEqual(replay.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(replay.headers.get("X-Idempotency-Replayed"), "true")
+        self.assertEqual(replay.data["data"]["id_sale"], sale_id)
+        self.assertEqual(Sale.objects.filter(company=self.company_a).count(), 1)
+
+        changed_payload = {**payload, "amount_received": "501.00"}
+        conflict = self.client_a.post(
+            quick_sale_url,
+            changed_payload,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="quick-sale-replay-001",
+        )
+        self.assertEqual(conflict.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(conflict.data["code"], "IDEMPOTENCY_CONFLICT")
+
+        self.inv_a.refresh_from_db()
+        self.assertEqual(self.inv_a.current_stock, stock_before - Decimal("1.00"))
+        self.assertEqual(
+            Payment.objects.filter(sale__company=self.company_a).count(),
+            payments_before + 1,
+        )
+        self.assertEqual(
+            CashMovement.objects.filter(cash_session=self.sess_a).count(),
+            cash_movements_before + 1,
+        )
+        self.assertEqual(
+            FinancialMovement.objects.filter(account__company=self.company_a).count(),
+            financial_movements_before + 1,
+        )
+
+        document_id = documents[0]["id"]
+        document_response = self.client_a.get(
+            reverse("invoices-detail", kwargs={"pk": document_id})
+        )
+        self.assertEqual(document_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            document_response.data["data"]["document_type"],
+            Invoice.DocumentType.POS_TICKET,
+        )
+        self.assertEqual(
+            Invoice.objects.get(pk=document_id).template_id,
+            self.global_tmpl.pk,
+        )
+
+    def test_quick_sale_omitted_document_intent_defaults_to_pos(self):
+        """An omitted API flag cannot accidentally request a formal invoice."""
+        from apps.sales.serializers.sale_serializer import SaleCreateSerializer
+
+        serializer = SaleCreateSerializer(
+            data={
+                "details": [
+                    {
+                        "product_id": self.prod_a.pk,
+                        "quantity": "1.00",
+                    }
+                ]
+            }
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertFalse(serializer.validated_data["generate_invoice"])
+
+    def test_quick_sale_ticket_accepts_selected_customer(self):
+        response = self.client_a.post(
+            reverse("sales-quick-sale"),
+            {
+                "customer_id": self.cust_a.pk,
+                "payment_method": PaymentMethod.CASH,
+                "amount_received": "500.00",
+                "generate_invoice": False,
+                "details": [
+                    {
+                        "product_id": self.prod_a.pk,
+                        "quantity": "1.00",
+                        "unit_price": "150.00",
+                    }
+                ],
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="pos-ticket-selected-customer",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["data"]["customer"], self.cust_a.pk)
+        self.assertEqual(
+            response.data["data"]["invoices_summary"][0]["document_type"],
+            Invoice.DocumentType.POS_TICKET,
+        )
+
+    def test_quick_sale_without_pos_template_uses_optional_document_policy(self):
+        self.global_tmpl.is_active = False
+        self.global_tmpl.save(update_fields=["is_active"])
+
+        response = self.client_a.post(
+            reverse("sales-quick-sale"),
+            {
+                "customer_id": None,
+                "payment_method": PaymentMethod.CASH,
+                "amount_received": "500.00",
+                "generate_invoice": False,
+                "details": [
+                    {
+                        "product_id": self.prod_a.pk,
+                        "quantity": "1.00",
+                        "unit_price": "150.00",
+                    }
+                ],
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="pos-without-template",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["data"]["invoices_summary"], [])
+        self.assertEqual(
+            Sale.objects.get(pk=response.data["data"]["id_sale"]).status,
+            Sale.SaleStatus.COMPLETED,
+        )
+        self.inv_a.refresh_from_db()
+        self.assertEqual(self.inv_a.current_stock, Decimal("19.00"))
+
+    def test_quick_sale_formal_invoice_requires_customer_and_rolls_back_document_failure(
+        self,
+    ):
+        """Formal invoices require a tenant customer; missing templates roll back the sale."""
+        quick_sale_url = reverse("sales-quick-sale")
+        payload = {
+            "customer_id": None,
+            "payment_method": PaymentMethod.CASH,
+            "amount_received": "500.00",
+            "generate_invoice": True,
+            "details": [
+                {
+                    "product_id": self.prod_a.pk,
+                    "quantity": "1.00",
+                    "unit_price": "150.00",
+                }
+            ],
+        }
+
+        missing_customer = self.client_a.post(
+            quick_sale_url,
+            payload,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="formal-sale-no-customer",
+        )
+        self.assertEqual(missing_customer.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            missing_customer.data["code"],
+            "CUSTOMER_REQUIRED_FOR_FORMAL_INVOICE",
+        )
+        self.assertFalse(Sale.objects.filter(company=self.company_a).exists())
+
+        self.tmpl_a.is_active = False
+        self.tmpl_a.save(update_fields=["is_active"])
+        payload["customer_id"] = self.cust_a.pk
+        missing_template = self.client_a.post(
+            quick_sale_url,
+            payload,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="formal-sale-no-template",
+        )
+        self.assertEqual(missing_template.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Sale.objects.filter(company=self.company_a).exists())
+        self.inv_a.refresh_from_db()
+        self.assertEqual(self.inv_a.current_stock, Decimal("20.00"))
+
+    def test_quick_sale_financial_failure_rolls_back_all_side_effects(self):
+        """A failed financial ledger write cannot commit sale, stock, or payment."""
+        from unittest.mock import patch
+
+        payload = {
+            "customer_id": self.cust_a.pk,
+            "payment_method": PaymentMethod.CASH,
+            "amount_received": "500.00",
+            "generate_invoice": False,
+            "details": [
+                {
+                    "product_id": self.prod_a.pk,
+                    "quantity": "1.00",
+                    "unit_price": "150.00",
+                }
+            ],
+        }
+        payment_count = Payment.objects.filter(sale__company=self.company_a).count()
+
+        with patch(
+            "apps.finance.services.financial_movement_service."
+            "FinancialMovementService.record_movement",
+            side_effect=RuntimeError("ledger unavailable"),
+        ):
+            response = self.client_a.post(
+                reverse("sales-quick-sale"),
+                payload,
+                format="json",
+                HTTP_IDEMPOTENCY_KEY="quick-sale-ledger-failure",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertFalse(Sale.objects.filter(company=self.company_a).exists())
+        self.assertEqual(
+            Payment.objects.filter(sale__company=self.company_a).count(),
+            payment_count,
+        )
+        self.inv_a.refresh_from_db()
+        self.assertEqual(self.inv_a.current_stock, Decimal("20.00"))
+
+    def test_quick_sale_formal_invoice_uses_company_template_and_retrievable_id(self):
+        """Formal POS generation persists a SALE_INVOICE using the active tenant template."""
+        response = self.client_a.post(
+            reverse("sales-quick-sale"),
+            {
+                "customer_id": self.cust_a.pk,
+                "payment_method": PaymentMethod.CASH,
+                "amount_received": "500.00",
+                "generate_invoice": True,
+                "details": [
+                    {
+                        "product_id": self.prod_a.pk,
+                        "quantity": "1.00",
+                        "unit_price": "150.00",
+                    }
+                ],
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="formal-sale-valid-customer",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        document_summary = response.data["data"]["invoices_summary"][0]
+        self.assertEqual(
+            document_summary["document_type"],
+            Invoice.DocumentType.SALE_INVOICE,
+        )
+
+        document_response = self.client_a.get(
+            reverse("invoices-detail", kwargs={"pk": document_summary["id"]})
+        )
+        self.assertEqual(document_response.status_code, status.HTTP_200_OK)
+        invoice = Invoice.objects.get(pk=document_summary["id"])
+        self.assertEqual(invoice.company_id, self.company_a.pk)
+        self.assertEqual(invoice.template_id, self.tmpl_a.pk)
+        self.assertEqual(
+            document_response.data["data"]["sale_number"],
+            response.data["data"]["sale_number"],
+        )
 
     def test_historical_records_and_history_endpoint_tenant_isolation(self):
         """Valida generación de HistoricalRecords y aislamiento por empresa en /api/v1/history/."""

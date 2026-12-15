@@ -88,7 +88,9 @@ class TenantContextMiddleware(MiddlewareMixin):
                     validated_token = jwt_auth.get_validated_token(
                         auth_header.split(" ", 1)[1].strip()
                     )
-                    request._jwt_payload = dict(getattr(validated_token, "payload", {}) or {})
+                    request._jwt_payload = dict(
+                        getattr(validated_token, "payload", {}) or {}
+                    )
                     user = jwt_auth.get_user(validated_token)
                     request.user = user
                 except Exception:
@@ -101,7 +103,9 @@ class TenantContextMiddleware(MiddlewareMixin):
         jwt_payload = getattr(request, "_jwt_payload", None) or {}
         impersonated_cid = None
         if jwt_payload.get("is_impersonated"):
-            raw_imp = jwt_payload.get("impersonated_company") or jwt_payload.get("company_id")
+            raw_imp = jwt_payload.get("impersonated_company") or jwt_payload.get(
+                "company_id"
+            )
             try:
                 impersonated_cid = int(raw_imp)
             except (ValueError, TypeError):
@@ -131,7 +135,9 @@ class TenantContextMiddleware(MiddlewareMixin):
                 company_id = None
 
         # Verificar manipulación de ?company_id= en query params (nunca permitido para saltar contexto)
-        raw_query_cid = request.GET.get("company_id") if hasattr(request, "GET") else None
+        raw_query_cid = (
+            request.GET.get("company_id") if hasattr(request, "GET") else None
+        )
         query_cid = None
         if raw_query_cid is not None and str(raw_query_cid).strip() != "":
             try:
@@ -159,9 +165,11 @@ class TenantContextMiddleware(MiddlewareMixin):
                         "No está permitido cambiar de empresa durante una sesión de impersonación.",
                         "Sesión restringida al inquilino autorizado en el token.",
                     )
-            company = CompanyInfo.objects.filter(
-                pk=impersonated_cid, is_active=True
-            ).exclude(status=CompanyInfo.CompanyStatus.CANCELLED).first()
+            company = (
+                CompanyInfo.objects.filter(pk=impersonated_cid, is_active=True)
+                .exclude(status=CompanyInfo.CompanyStatus.CANCELLED)
+                .first()
+            )
             if not company:
                 return self._error_json(
                     403,
@@ -257,7 +265,11 @@ class TenantContextMiddleware(MiddlewareMixin):
         count = memberships.count()
         if count == 1:
             single = memberships.first()
-            if query_cid is not None and query_cid != single.company_id and not self._is_exempt(request.path):
+            if (
+                query_cid is not None
+                and query_cid != single.company_id
+                and not self._is_exempt(request.path)
+            ):
                 return self._error_json(
                     403,
                     "TENANT_ACCESS_DENIED",

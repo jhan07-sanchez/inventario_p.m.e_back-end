@@ -24,7 +24,14 @@ class InvoiceSelector(BaseSelector[Invoice]):
         return (
             super()
             .get_queryset(include_deleted=include_deleted, company_id=company_id)
-            .select_related("template", "purchase", "sale")
+            .select_related(
+                "template",
+                "company",
+                "purchase",
+                "purchase__supplier",
+                "sale",
+                "sale__customer",
+            )
             .prefetch_related("items", "items__product")
             .order_by("-created_at")
         )
@@ -162,9 +169,7 @@ class InvoiceSelector(BaseSelector[Invoice]):
         return InvoiceSelector().get_active(company_id=company_id)
 
     @staticmethod
-    def invoice_exists(
-        *, invoice_number: str, company_id: int | None = None
-    ) -> bool:
+    def invoice_exists(*, invoice_number: str, company_id: int | None = None) -> bool:
         """
         Verifica si existe una factura por su número.
         """
@@ -206,8 +211,12 @@ class InvoiceSelector(BaseSelector[Invoice]):
         purchase: int | None = None,
         sale: int | None = None,
         invoice_number: str | None = None,
+        issue_date: str | None = None,
+        customer: str | None = None,
         company_id: int | None = None,
     ) -> QuerySet[Invoice]:
+        from datetime import date
+
         queryset = InvoiceSelector().get_queryset(company_id=company_id)
 
         if document_type:
@@ -229,6 +238,23 @@ class InvoiceSelector(BaseSelector[Invoice]):
             queryset = queryset.filter(
                 invoice_number__icontains=invoice_number,
             )
+
+        if issue_date:
+            try:
+                parsed_date = date.fromisoformat(issue_date.strip())
+                queryset = queryset.filter(issue_date=parsed_date)
+            except ValueError:
+                pass
+
+        if customer:
+            q_cust = customer.strip()
+            if q_cust:
+                queryset = queryset.filter(
+                    Q(sale__customer__business_name__icontains=q_cust)
+                    | Q(sale__customer__first_name__icontains=q_cust)
+                    | Q(sale__customer__last_name__icontains=q_cust)
+                    | Q(sale__customer__document_number__icontains=q_cust)
+                )
 
         return queryset
 

@@ -101,7 +101,9 @@ class RoleViewSet(BaseViewSet):
             allow_all=is_superuser and company_id is None,
         )
 
-    def _get_role_for_mutation(self, request, pk, *, include_deleted: bool = False) -> Role:
+    def _get_role_for_mutation(
+        self, request, pk, *, include_deleted: bool = False
+    ) -> Role:
         company_id = self.get_company_id(request)
         is_superuser = bool(getattr(request.user, "is_superuser", False))
         if is_superuser:

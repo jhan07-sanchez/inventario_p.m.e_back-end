@@ -1,6 +1,8 @@
 import re
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.configuration.dto import (
@@ -37,6 +39,7 @@ class CompanyParameterSerializer(serializers.ModelSerializer):
             "updated_at",
         )
 
+    @extend_schema_field(OpenApiTypes.ANY)
     def get_typed_value(self, obj: CompanyParameter):
         """Convierte el valor almacenado al tipo nativo de Python."""
         try:
@@ -103,14 +106,14 @@ class CompanyParameterCreateSerializer(serializers.Serializer):
         return norm_key
 
     def validate(self, attrs: dict) -> dict:
-        """Valida la compatibilidad del valor con el tipo de dato declarado."""
-        from apps.configuration.services.global_parameter_service import (
-            GlobalParameterService,
+        """Valida la compatibilidad del valor con el tipo de dato y reglas del catálogo."""
+        from apps.configuration.services.company_parameter_service import (
+            CompanyParameterService,
         )
 
         try:
-            GlobalParameterService.validate_value_by_data_type(
-                attrs["value"], attrs["data_type"]
+            CompanyParameterService.validate_against_catalog(
+                attrs["key"], attrs["value"], attrs["data_type"]
             )
         except DjangoValidationError as exc:
             msg = exc.messages[0] if hasattr(exc, "messages") else str(exc)
@@ -172,14 +175,19 @@ class CompanyParameterUpdateSerializer(serializers.Serializer):
         target_val = val if val is not None else (instance.value if instance else None)
 
         if target_dt is not None and target_val is not None:
-            from apps.configuration.services.global_parameter_service import (
-                GlobalParameterService,
+            from apps.configuration.services.company_parameter_service import (
+                CompanyParameterService,
             )
 
             try:
-                GlobalParameterService.validate_value_by_data_type(
-                    target_val, target_dt
-                )
+                if instance is not None:
+                    CompanyParameterService.validate_against_catalog(
+                        instance.key, target_val, target_dt
+                    )
+                else:
+                    CompanyParameterService.validate_value_by_data_type(
+                        target_val, target_dt
+                    )
             except DjangoValidationError as exc:
                 msg = exc.messages[0] if hasattr(exc, "messages") else str(exc)
                 raise serializers.ValidationError({"value": msg})
@@ -245,9 +253,6 @@ class CompanyParameterBulkItemSerializer(serializers.Serializer):
     def validate(self, attrs: dict) -> dict:
         """Valida que el valor sea compatible con el tipo de dato esperado."""
         from apps.configuration.constants import COMPANY_PARAMETERS_CATALOG
-        from apps.configuration.services.global_parameter_service import (
-            GlobalParameterService,
-        )
 
         key = attrs["key"]
         cat_entry = COMPANY_PARAMETERS_CATALOG.get(key, {})
@@ -258,8 +263,12 @@ class CompanyParameterBulkItemSerializer(serializers.Serializer):
         )
 
         try:
-            GlobalParameterService.validate_value_by_data_type(
-                attrs["value"], target_dt
+            from apps.configuration.services.company_parameter_service import (
+                CompanyParameterService,
+            )
+
+            CompanyParameterService.validate_against_catalog(
+                key, attrs["value"], target_dt
             )
         except DjangoValidationError as exc:
             msg = exc.messages[0] if hasattr(exc, "messages") else str(exc)

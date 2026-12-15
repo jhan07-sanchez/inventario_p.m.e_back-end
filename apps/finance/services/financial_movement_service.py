@@ -124,10 +124,14 @@ class FinancialMovementService(BaseService[FinancialMovement]):
         reason: str,
         user,
         company_id: int | None = None,
+        *,
+        allow_commercial_origin: bool = False,
     ) -> FinancialMovement:
         """
         Reversa un movimiento financiero previamente completado de forma auditable.
         No elimina el registro original; crea un contra-movimiento inverso vinculado.
+        Los movimientos con origen SALE o PURCHASE solo pueden reversarse desde su
+        flujo comercial propietario (anulaciones / devoluciones).
         """
         try:
             qs = FinancialMovement.objects.select_for_update().filter(
@@ -139,6 +143,20 @@ class FinancialMovementService(BaseService[FinancialMovement]):
         except FinancialMovement.DoesNotExist:
             raise FinancialMovementNotFoundException(
                 "El movimiento financiero a reversar no existe o está inactivo."
+            )
+
+        if not allow_commercial_origin and original.origin_type in (
+            FinancialMovement.OriginType.SALE,
+            FinancialMovement.OriginType.PURCHASE,
+        ):
+            raise InvalidFinancialMovementStateException(
+                "Los movimientos financieros originados en ventas o compras deben reversarse "
+                "desde la anulación o reverso de pago en el módulo comercial correspondiente."
+            )
+
+        if not reason or len(reason.strip()) < 5:
+            raise InvalidFinancialMovementStateException(
+                "Debe indicar un motivo de al menos 5 caracteres para reversar el movimiento."
             )
 
         if original.status != FinancialMovement.MovementStatus.COMPLETED:

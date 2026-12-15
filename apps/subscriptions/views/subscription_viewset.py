@@ -3,6 +3,7 @@ from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 
 from apps.core.utils.api_response import ApiResponse
+from apps.core.views.base_viewset import BaseResponseMixin
 from apps.subscriptions.docs.subscription_docs import (
     plan_detail_schema,
     plan_list_schema,
@@ -33,11 +34,12 @@ class PlanViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
 
-class SubscriptionViewSet(viewsets.ViewSet):
+class SubscriptionViewSet(BaseResponseMixin, viewsets.ViewSet):
     """
     Controlador de la suscripción del inquilino (Empresa) activo.
     """
 
+    auto_idempotent_methods = ("POST", "PUT", "PATCH", "DELETE")
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = SubscriptionSerializer
 
@@ -135,14 +137,17 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 status_code=status.HTTP_404_NOT_FOUND,
             )
 
-        subscription = SubscriptionService.assign_or_renew_plan(
-            company=company,
-            plan=plan,
-            notes=f"Plan cambiado por usuario {request.user.email}",
-        )
+        def _execute():
+            subscription = SubscriptionService.assign_or_renew_plan(
+                company=company,
+                plan=plan,
+                notes=f"Plan cambiado por usuario {request.user.email}",
+            )
 
-        return ApiResponse.success(
-            data=SubscriptionSerializer(subscription).data,
-            message=f"Plan cambiado exitosamente a {plan.name}.",
-            status_code=status.HTTP_200_OK,
-        )
+            return ApiResponse.success(
+                data=SubscriptionSerializer(subscription).data,
+                message=f"Plan cambiado exitosamente a {plan.name}.",
+                status_code=status.HTTP_200_OK,
+            )
+
+        return self.run_idempotent(request, "subscriptions.change_plan", _execute)

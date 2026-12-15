@@ -73,6 +73,13 @@ class UserService(BaseService[User]):
 
             company_id = get_current_company_id()
 
+        if company_id:
+            from apps.subscriptions.services.company_entitlement_service import (
+                CompanyEntitlementService,
+            )
+
+            CompanyEntitlementService.enforce_quota(company_id, "users")
+
         if "email" in data and data["email"]:
             data["email"] = data["email"].strip().lower()
         user = User(**data)

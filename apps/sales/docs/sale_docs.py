@@ -12,8 +12,11 @@ from apps.core.docs.error_schemas import (
     ValidationErrorResponseSerializer,
 )
 from apps.sales.serializers.sale_serializer import (
+    SaleCancelSerializer,
     SaleCreateSerializer,
     SaleListSerializer,
+    SalePaymentReverseSerializer,
+    SalePaySerializer,
     SaleRetrieveSerializer,
     SaleUpdateSerializer,
 )
@@ -373,8 +376,13 @@ sale_complete_schema = extend_schema(
 
 sale_cancel_schema = extend_schema(
     tags=["Sales"],
-    summary="Cancelar Venta",
-    description="Cancela una venta y revierte las salidas de inventario cuando corresponde.",
+    summary="Anular Venta",
+    description=(
+        "Anula una venta exigiendo motivo obligatorio (>= 5 caracteres). "
+        "Para ventas completadas requiere permiso sales.cancel y coordina "
+        "devolución de inventario, anulación documental y reverso financiero."
+    ),
+    request=SaleCancelSerializer,
     parameters=[
         OpenApiParameter(
             name="id",
@@ -391,7 +399,7 @@ sale_cancel_schema = extend_schema(
         ),
         400: OpenApiResponse(
             response=ValidationErrorResponseSerializer,
-            description="La venta no se puede cancelar.",
+            description="La venta no se puede cancelar o falta motivo.",
         ),
         401: OpenApiResponse(
             response=ApiErrorResponseSerializer,
@@ -408,14 +416,107 @@ sale_cancel_schema = extend_schema(
     },
 )
 
+sale_pay_schema = extend_schema(
+    tags=["Sales"],
+    summary="Registrar Abono / Recaudo de Venta (Cartera)",
+    description=(
+        "Registra un abono parcial o total a una venta completada (ej. ventas a crédito), "
+        "impactando pagos, caja abierta (si es efectivo) y tesorería."
+    ),
+    parameters=[
+        OpenApiParameter(
+            name="id",
+            type=OpenApiTypes.INT,
+            location=OpenApiParameter.PATH,
+            description="Identificador único de la venta.",
+            required=True,
+        )
+    ],
+    request=SalePaySerializer,
+    responses={201: OpenApiTypes.OBJECT},
+)
+
+sale_payments_schema = extend_schema(
+    tags=["Sales"],
+    summary="Consultar Historial y Saldo de Pagos de Venta",
+    parameters=[
+        OpenApiParameter(
+            name="id",
+            type=OpenApiTypes.INT,
+            location=OpenApiParameter.PATH,
+            description="Identificador único de la venta.",
+            required=True,
+        )
+    ],
+    responses={200: OpenApiTypes.OBJECT},
+)
+
+sale_payment_reverse_schema = extend_schema(
+    tags=["Sales"],
+    summary="Reversar Abono / Recaudo de Venta",
+    parameters=[
+        OpenApiParameter(
+            name="id",
+            type=OpenApiTypes.INT,
+            location=OpenApiParameter.PATH,
+            description="Identificador único de la venta.",
+            required=True,
+        ),
+        OpenApiParameter(
+            name="payment_id",
+            type=OpenApiTypes.INT,
+            location=OpenApiParameter.PATH,
+            description="Identificador numérico del pago/recaudo a reversar.",
+            required=True,
+        ),
+    ],
+    request=SalePaymentReverseSerializer,
+    responses={200: OpenApiTypes.OBJECT},
+)
+
+sale_receivables_schema = extend_schema(
+    tags=["Sales"],
+    summary="Consultar Cartera / Cuentas por Cobrar",
+    description="Lista las ventas a crédito o con saldo pendiente junto con totales agregados.",
+    parameters=[
+        OpenApiParameter(
+            "customer_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
+        ),
+        OpenApiParameter(
+            "overdue", OpenApiTypes.BOOL, OpenApiParameter.QUERY, required=False
+        ),
+        OpenApiParameter(
+            "financial_status", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False
+        ),
+        OpenApiParameter(
+            "search", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False
+        ),
+    ],
+    responses={200: OpenApiTypes.OBJECT},
+)
+
 quick_sale_schema = extend_schema(
     tags=["Sales"],
     summary="Venta Rápida (Flujo POS)",
     description=(
         "Crea y completa una venta en una única operación atómica (flujo POS directo). "
         "Realiza en una sola transacción: validación, creación, cálculo de totales, "
-        "descuento de inventario, completado de la venta y generación de comprobante."
+        "descuento de inventario, completado de la venta y generación de comprobante. "
+        "Cada solicitud debe incluir un encabezado Idempotency-Key único; los reintentos "
+        "deben reutilizar la misma clave."
     ),
+    parameters=[
+        OpenApiParameter(
+            name="Idempotency-Key",
+            type=OpenApiTypes.STR,
+            location=OpenApiParameter.HEADER,
+            description=(
+                "Clave única de hasta 128 caracteres. Reutilice la misma clave "
+                "al reintentar la misma solicitud."
+            ),
+            required=True,
+        )
+    ],
     request=SaleCreateSerializer,
     responses={
         201: OpenApiResponse(
@@ -436,6 +537,13 @@ quick_sale_schema = extend_schema(
         403: OpenApiResponse(
             response=ApiErrorResponseSerializer,
             description="El usuario no tiene permiso para realizar ventas.",
+        ),
+        409: OpenApiResponse(
+            response=ApiErrorResponseSerializer,
+            description=(
+                "La clave de idempotencia está en uso o fue reutilizada con "
+                "un contenido distinto."
+            ),
         ),
     },
     examples=[

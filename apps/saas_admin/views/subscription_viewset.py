@@ -1,9 +1,15 @@
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.decorators import action
 
 from apps.core.pagination.custom_pagination import CustomPagination
 from apps.core.views.base_viewset import BaseGenericViewSet
-from apps.saas_admin.permissions import IsSaaSAdmin
+from apps.saas_admin.permissions import (
+    HasAnySaaSPermission,
+    HasSaaSPermission,
+    IsSaaSAdmin,
+)
 from apps.saas_admin.selectors.saas_subscription_selector import (
     SaaSSubscriptionSelector,
 )
@@ -27,6 +33,26 @@ class SaaSSubscriptionViewSet(BaseGenericViewSet):
     permission_classes = [IsSaaSAdmin]
     pagination_class = CustomPagination
     serializer_class = SaaSSubscriptionListSerializer
+    lookup_value_regex = r"\d+"
+
+    def get_permissions(self):
+        if self.action in {"assign", "change_plan", "renew"}:
+            return [IsSaaSAdmin(), HasSaaSPermission("saas.subscriptions.manage")()]
+        if self.action == "kpis":
+            return [
+                IsSaaSAdmin(),
+                HasAnySaaSPermission(
+                    "saas.subscriptions.view",
+                    "saas.finance.view",
+                    "saas.metrics.view",
+                )(),
+            ]
+        return [
+            IsSaaSAdmin(),
+            HasAnySaaSPermission(
+                "saas.subscriptions.view", "saas.subscriptions.manage"
+            )(),
+        ]
 
     def list(self, request, *args, **kwargs):
         """Lista todas las suscripciones de la plataforma con filtros y paginación."""
@@ -84,8 +110,18 @@ class SaaSSubscriptionViewSet(BaseGenericViewSet):
             message="KPIs comerciales calculados correctamente.",
         )
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="company_id",
+                type=OpenApiTypes.INT,
+                location=OpenApiParameter.PATH,
+                description="Identificador numérico de la empresa.",
+            )
+        ]
+    )
     @action(
-        detail=False, methods=["get"], url_path=r"company/(?P<company_id>[^/.]+)/quotas"
+        detail=False, methods=["get"], url_path=r"company/(?P<company_id>\d+)/quotas"
     )
     def company_quotas(self, request, company_id=None):
         """Consulta el consumo en tiempo real de cuotas (usuarios, productos, facturas) de una empresa."""

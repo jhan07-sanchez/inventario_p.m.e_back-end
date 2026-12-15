@@ -85,8 +85,34 @@ class PurchaseSelector(BaseSelector[Purchase]):
                     )
                 )
             )
-            return Q(purchase_id=purchase_id, purchase__company_id=company_id) | legacy_q
+            return (
+                Q(purchase_id=purchase_id, purchase__company_id=company_id) | legacy_q
+            )
         return Q(purchase_id=purchase_id) | legacy_ref_q
+
+    @staticmethod
+    def get_purchase_paid_total(
+        purchase_id: int,
+        company_id: int | None = None,
+    ):
+        """
+        Calcula el total efectivamente pagado (pagos completados y activos)
+        de una compra, respetando el filtro estricto y aislamiento por empresa.
+        """
+        from decimal import Decimal
+
+        from django.db.models import Sum
+
+        from apps.cash.models.payment import Payment
+
+        return Payment.objects.filter(
+            PurchaseSelector.get_purchase_payment_filter(
+                purchase_id,
+                company_id=company_id,
+            ),
+            status=Payment.PaymentStatus.COMPLETED,
+            is_active=True,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
 
     @staticmethod
     def attach_payment_totals(purchases) -> None:
@@ -117,7 +143,9 @@ class PurchaseSelector(BaseSelector[Purchase]):
         company_ids = {cid for cid in pur_by_id.values() if cid is not None}
         legacy_filter = Q(purchase__isnull=True) & Q(reference__startswith="COMPRA #")
         if company_ids:
-            legacy_filter &= Q(cash_movements__cash_session__company_id__in=company_ids) | (
+            legacy_filter &= Q(
+                cash_movements__cash_session__company_id__in=company_ids
+            ) | (
                 Q(cash_movements__isnull=True)
                 & (Q(sale__isnull=True) | Q(sale__company_id__in=company_ids))
             )

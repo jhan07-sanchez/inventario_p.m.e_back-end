@@ -61,7 +61,13 @@ class InvoiceTests(TestCase):
             max_users=10,
             max_products=1000,
             max_invoices_per_month=1000,
-            enabled_modules=["invoices", "sales", "purchases", "products", "categories"],
+            enabled_modules=[
+                "invoices",
+                "sales",
+                "purchases",
+                "products",
+                "categories",
+            ],
             is_active=True,
         )
         SubscriptionService.assign_or_renew_plan(

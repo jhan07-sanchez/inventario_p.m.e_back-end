@@ -17,7 +17,6 @@ from apps.finance.dto.financial_dto import (
     FinancialAccountUpdateDTO,
 )
 from apps.finance.models.financial_account import FinancialAccount
-from apps.finance.selectors.financial_account_selector import FinancialAccountSelector
 from apps.finance.services.financial_account_service import FinancialAccountService
 from apps.subscriptions.models import Plan
 from apps.subscriptions.services.subscription_service import SubscriptionService
@@ -450,14 +449,14 @@ class FinancialAccountTests(TestCase):
 
     def test_search_and_pagination_on_financial_accounts(self):
         """Verifica que el filtrado por búsqueda y la paginación funcionen con precisión."""
-        acc_alpha = FinancialAccount.objects.create(
+        FinancialAccount.objects.create(
             name="Daviplata Nómina",
             bank_name="Daviplata",
             account_type=FinancialAccount.AccountType.DIGITAL_WALLET,
             company=self.company,
             is_active=True,
         )
-        acc_beta = FinancialAccount.objects.create(
+        FinancialAccount.objects.create(
             name="BBVA Recaudo",
             bank_name="BBVA",
             account_type=FinancialAccount.AccountType.BANK,

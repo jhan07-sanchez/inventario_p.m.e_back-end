@@ -25,6 +25,7 @@ from apps.company_info.models import CompanyInfo
 from apps.core.enums import PaymentMethod
 from apps.core.models.company_sequence import CompanySequence
 from apps.core.services.company_sequence_service import CompanySequenceService
+from apps.finance.models.financial_account import FinancialAccount
 from apps.inventory.models import Inventory
 from apps.inventory.services.inventory_service import InventoryService
 from apps.products.models import Product
@@ -255,6 +256,14 @@ class PostgresConcurrencyTestSuite(TransactionTestCase):
         pur.status = Purchase.Status.PENDING
         pur.save(update_fields=["status"])
 
+        bank_acc = FinancialAccount.objects.create(
+            company=self.c1,
+            name="Banco Concurrencia C1",
+            account_type=FinancialAccount.AccountType.BANK,
+            initial_balance=Decimal("1000.00"),
+            current_balance=Decimal("1000.00"),
+        )
+
         num_threads = 2
         barrier = threading.Barrier(num_threads)
         successes = []
@@ -270,6 +279,7 @@ class PostgresConcurrencyTestSuite(TransactionTestCase):
                     dto=PurchasePayDTO(
                         amount=Decimal("70.00"),
                         payment_method=PaymentMethod.TRANSFER,
+                        financial_account_id=bank_acc.pk,
                         reference=f"TRF-CONC-{worker_id}",
                     ),
                     user=self.user,
@@ -603,11 +613,20 @@ class PurchasePaymentForeignKeyTests(TestCase):
         purchase.status = Purchase.Status.PENDING
         purchase.save(update_fields=["status"])
 
+        bank_acc = FinancialAccount.objects.create(
+            company=self.company,
+            name="Banco FK Test",
+            account_type=FinancialAccount.AccountType.BANK,
+            initial_balance=Decimal("1000.00"),
+            current_balance=Decimal("1000.00"),
+        )
+
         result = PurchasePaymentService.pay_purchase(
             purchase_id=purchase.pk,
             dto=PurchasePayDTO(
                 amount=Decimal("40.00"),
                 payment_method=PaymentMethod.TRANSFER,
+                financial_account_id=bank_acc.pk,
                 reference="PAGO-PARCIAL-1",
             ),
             user=self.user,

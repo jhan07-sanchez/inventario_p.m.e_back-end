@@ -4,6 +4,7 @@ from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
 
+from apps.core.helpers.boolean_parser import parse_bool
 from apps.core.security import HasPermission
 from apps.core.views.base_viewset import BaseViewSet
 from apps.invoices.docs.invoice_docs import (
@@ -102,13 +103,14 @@ class InvoiceViewSet(BaseViewSet):
         document_type = self.request.query_params.get("document_type")
         invoice_status = self.request.query_params.get("status")
         purchase = self.request.query_params.get("purchase")
-        sale = self.request.query_params.get("sale")
+        sale = self.request.query_params.get("sale") or self.request.query_params.get(
+            "sale_id"
+        )
         invoice_number = self.request.query_params.get("invoice_number")
+        issue_date = self.request.query_params.get("issue_date")
+        customer = self.request.query_params.get("customer")
 
-        is_active_param = self.request.query_params.get("is_active")
-        is_active = None
-        if is_active_param is not None:
-            is_active = is_active_param.lower() == "true"
+        is_active = parse_bool(self.request.query_params.get("is_active"))
 
         company_id = self.get_company_id(self.request)
         qs = InvoiceSelector.filter_invoices(
@@ -118,6 +120,8 @@ class InvoiceViewSet(BaseViewSet):
             purchase=purchase,
             sale=sale,
             invoice_number=invoice_number,
+            issue_date=issue_date,
+            customer=customer,
             company_id=company_id,
         )
         return self.isolate_queryset(qs)
@@ -200,6 +204,7 @@ class InvoiceViewSet(BaseViewSet):
         """
         Crea una nueva factura o documento dentro del tenant activo.
         """
+
         def _execute():
             company_id = self.get_company_id(request)
             if company_id is None and not getattr(request.user, "is_superuser", False):
@@ -319,9 +324,7 @@ class InvoiceViewSet(BaseViewSet):
         """
         Restaura una factura previamente desactivada.
         """
-        qs = self.isolate_queryset(
-            InvoiceSelector().get_queryset(include_deleted=True)
-        )
+        qs = self.isolate_queryset(InvoiceSelector().get_queryset(include_deleted=True))
         invoice = get_object_or_404(qs, id=pk)
 
         try:

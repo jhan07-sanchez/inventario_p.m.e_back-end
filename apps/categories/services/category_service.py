@@ -37,7 +37,11 @@ class CategoryService(BaseService[Category]):
                 else getattr(instance, "company_id", None)
             )
         )
-        parent = data.get("parent") if "parent" in data else getattr(instance, "parent", None)
+        parent = (
+            data.get("parent")
+            if "parent" in data
+            else getattr(instance, "parent", None)
+        )
         if parent is not None:
             if instance is not None and parent.pk == instance.pk:
                 raise ValidationError(

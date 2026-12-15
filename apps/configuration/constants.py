@@ -43,82 +43,146 @@ CATEGORY_METADATA: Dict[str, Dict[str, Any]] = {
         "description": "Preferencias generales de formato y visualización del sistema.",
         "order": 1,
     },
-    ParameterCategory.COMPANY: {
-        "label": "Empresa",
-        "icon": "fas fa-building",
-        "description": "Datos comerciales, fiscales y de contacto de la organización.",
-        "order": 2,
-    },
     ParameterCategory.FISCAL: {
-        "label": "Fiscal",
+        "label": "Fiscal e Impuestos",
         "icon": "fas fa-file-invoice-dollar",
         "description": "Impuestos, regímenes tributarios y prefijos de comprobantes.",
-        "order": 3,
+        "order": 2,
     },
     ParameterCategory.MONETARY: {
-        "label": "Moneda",
+        "label": "Moneda y Redondeo",
         "icon": "fas fa-coins",
         "description": "Moneda oficial, símbolos, decimales y políticas de redondeo.",
-        "order": 4,
+        "order": 3,
     },
     ParameterCategory.COMMERCIAL: {
         "label": "Comercial",
         "icon": "fas fa-handshake",
         "description": "Descuentos, líneas de crédito y políticas con clientes.",
-        "order": 5,
+        "order": 4,
     },
     ParameterCategory.INVENTORY: {
         "label": "Inventario",
         "icon": "fas fa-boxes",
         "description": "Validación de stock, alertas de mínimo y valorización.",
-        "order": 6,
-    },
-    ParameterCategory.PURCHASES: {
-        "label": "Compras",
-        "icon": "fas fa-shopping-basket",
-        "description": "Recepción de mercancía, órdenes y alertas de compra.",
-        "order": 7,
-    },
-    ParameterCategory.SALES: {
-        "label": "Ventas",
-        "icon": "fas fa-cash-register",
-        "description": "Punto de Venta (POS), caja y flujo comercial.",
-        "order": 8,
+        "order": 5,
     },
     ParameterCategory.INVOICE: {
         "label": "Facturación",
         "icon": "fas fa-receipt",
         "description": "Pie de página, notas legales, plantillas y desglose de IVA.",
-        "order": 9,
+        "order": 6,
     },
     ParameterCategory.PAYMENT: {
         "label": "Métodos de Pago",
         "icon": "fas fa-credit-card",
         "description": "Formas de pago permitidas y opciones mixtas.",
-        "order": 10,
+        "order": 7,
     },
     ParameterCategory.NOTIFICATIONS: {
         "label": "Notificaciones",
         "icon": "fas fa-bell",
         "description": "Alertas automáticas por correo electrónico para ventas y stock.",
-        "order": 11,
+        "order": 8,
     },
     ParameterCategory.UI: {
-        "label": "Interfaz",
+        "label": "Apariencia e Interfaz",
         "icon": "fas fa-palette",
-        "description": "Personalización estética de colores y disposición de paneles.",
-        "order": 12,
+        "description": "Personalización estética de colores, animaciones y disposición de paneles.",
+        "order": 9,
     },
     ParameterCategory.SECURITY: {
         "label": "Seguridad",
         "icon": "fas fa-shield-alt",
         "description": "Políticas de tiempo de expiración y longitud de contraseñas.",
-        "order": 13,
+        "order": 10,
     },
 }
 
 
+# Equivalencias entre claves canónicas de empresa y claves legacy globales
+PARAMETER_KEY_ALIASES: Dict[str, tuple[str, ...]] = {
+    "DEFAULT_TAX_RATE": ("SYSTEM_DEFAULT_TAX_RATE",),
+    "CURRENCY_CODE": ("CURRENCY", "SYSTEM_DEFAULT_CURRENCY"),
+    "ALLOW_NEGATIVE_STOCK": ("INVENTORY_ALLOW_NEGATIVE_STOCK",),
+    "MIN_STOCK_ALERT": (
+        "DEFAULT_STOCK_ALERT",
+        "INVENTORY_MIN_STOCK_ALERT",
+        "INVENTORY_DEFAULT_LOW_STOCK_ALERT",
+    ),
+    "DEFAULT_STOCK_ALERT": (
+        "MIN_STOCK_ALERT",
+        "INVENTORY_MIN_STOCK_ALERT",
+        "INVENTORY_DEFAULT_LOW_STOCK_ALERT",
+    ),
+    "ITEMS_PER_PAGE": ("SYSTEM_ITEMS_PER_PAGE",),
+    "DATE_FORMAT": ("SYSTEM_DATE_FORMAT",),
+    "SESSION_TIMEOUT_MINUTES": ("SECURITY_SESSION_TIMEOUT_MINUTES",),
+    "PASSWORD_MIN_LENGTH": ("SECURITY_PASSWORD_MIN_LENGTH",),
+}
+
+
 COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
+    # ── 0. GENERAL ──
+    "SYSTEM_NAME": {
+        "key": "SYSTEM_NAME",
+        "data_type": "STRING",
+        "default": "Software P.M.E.",
+        "label": "Nombre Comercial del Sistema",
+        "description": "Nombre de la empresa o marca que se mostrará en la interfaz y reportes.",
+        "category": ParameterCategory.GENERAL,
+        "input_type": "text",
+    },
+    "TIMEZONE": {
+        "key": "TIMEZONE",
+        "data_type": "STRING",
+        "default": "America/Bogota",
+        "label": "Zona Horaria Predeterminada",
+        "description": "Zona horaria oficial de la empresa para registros y reportes.",
+        "category": ParameterCategory.GENERAL,
+        "input_type": "select",
+        "options": [
+            "America/Bogota",
+            "America/New_York",
+            "America/Los_Angeles",
+            "Europe/Madrid",
+            "Europe/London",
+            "Asia/Tokyo",
+            "Australia/Sydney",
+        ],
+    },
+    "DATE_FORMAT": {
+        "key": "DATE_FORMAT",
+        "data_type": "STRING",
+        "default": "DD/MM/YYYY",
+        "label": "Formato de Fecha",
+        "description": "Estilo de visualización de fechas en la interfaz y reportes.",
+        "category": ParameterCategory.GENERAL,
+        "input_type": "select",
+        "options": ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"],
+    },
+    "ITEMS_PER_PAGE": {
+        "key": "ITEMS_PER_PAGE",
+        "data_type": "INTEGER",
+        "default": "10",
+        "label": "Registros por Página",
+        "description": "Cantidad de elementos mostrados por página en tablas y listados.",
+        "category": ParameterCategory.GENERAL,
+        "input_type": "number",
+        "min": 5,
+        "max": 100,
+        "step": 5,
+    },
+    "PRIMARY_LANGUAGE": {
+        "key": "PRIMARY_LANGUAGE",
+        "data_type": "STRING",
+        "default": "es",
+        "label": "Idioma Predeterminado",
+        "description": "Lenguaje principal de la interfaz y reportes del sistema.",
+        "category": ParameterCategory.GENERAL,
+        "input_type": "select",
+        "options": ["es", "en", "fr", "de", "pt"],
+    },
     # ── 1. FISCAL ──
     "DEFAULT_TAX_RATE": {
         "key": "DEFAULT_TAX_RATE",
@@ -174,7 +238,6 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "category": ParameterCategory.FISCAL,
         "input_type": "switch",
     },
-
     # ── 2. MONETARY ──
     "CURRENCY_CODE": {
         "key": "CURRENCY_CODE",
@@ -216,7 +279,6 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "input_type": "select",
         "options": ["HALF_UP", "HALF_EVEN", "FLOOR", "CEILING"],
     },
-
     # ── 3. OPERATIONAL & INVENTORY ──
     "ALLOW_NEGATIVE_STOCK": {
         "key": "ALLOW_NEGATIVE_STOCK",
@@ -293,7 +355,6 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "input_type": "select",
         "options": ["PROMEDIO_PONDERADO", "PEPS", "UEPS", "COSTO_ESTANDAR"],
     },
-
     # ── 4. COMMERCIAL & SALES ──
     "DEFAULT_DISCOUNT": {
         "key": "DEFAULT_DISCOUNT",
@@ -322,7 +383,7 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
     "ALLOW_CUSTOMER_CREDIT": {
         "key": "ALLOW_CUSTOMER_CREDIT",
         "data_type": "BOOLEAN",
-        "default": "false",
+        "default": "true",
         "label": "Habilitar Ventas a Crédito",
         "description": "Permite registrar ventas a plazos pendientes de pago para clientes autorizados.",
         "category": ParameterCategory.COMMERCIAL,
@@ -337,14 +398,13 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "category": ParameterCategory.COMMERCIAL,
         "input_type": "switch",
     },
-
     # ── 5. PAYMENT METHODS ──
     "PAYMENT_METHODS": {
         "key": "PAYMENT_METHODS",
         "data_type": "STRING",
-        "default": "EFECTIVO,TARJETA,TRANSFERENCIA",
+        "default": "EFECTIVO,TARJETA,TRANSFERENCIA,CREDITO",
         "label": "Métodos de Pago Activos",
-        "description": "Canales de recaudo autorizados en la empresa (separados por coma).",
+        "description": "Canales de recaudo autorizados en la empresa (separados por coma: EFECTIVO,TARJETA,TRANSFERENCIA,CREDITO,OTRO).",
         "category": ParameterCategory.PAYMENT,
         "input_type": "text",
     },
@@ -367,7 +427,6 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "category": ParameterCategory.PAYMENT,
         "input_type": "switch",
     },
-
     # ── 6. INVOICING ──
     "INVOICE_FOOTER": {
         "key": "INVOICE_FOOTER",
@@ -406,7 +465,6 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "category": ParameterCategory.INVOICE,
         "input_type": "switch",
     },
-
     # ── 7. NOTIFICATIONS ──
     "EMAIL_ALERTS_ENABLED": {
         "key": "EMAIL_ALERTS_ENABLED",
@@ -444,7 +502,6 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "category": ParameterCategory.NOTIFICATIONS,
         "input_type": "switch",
     },
-
     # ── 8. SECURITY & SESSIONS ──
     "SESSION_TIMEOUT_MINUTES": {
         "key": "SESSION_TIMEOUT_MINUTES",
@@ -468,7 +525,6 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
         "min": 8,
         "max": 32,
     },
-
     # ── 9. UI & PREFERENCES ──
     "PRIMARY_COLOR": {
         "key": "PRIMARY_COLOR",
@@ -482,11 +538,29 @@ COMPANY_PARAMETERS_CATALOG: Dict[str, Dict[str, Any]] = {
     "SECONDARY_COLOR": {
         "key": "SECONDARY_COLOR",
         "data_type": "STRING",
-        "default": "#64748B",
+        "default": "#0F172A",
         "label": "Color Secundario / Auxiliar",
-        "description": "Tono complementario para bordes, textos secundarios e insignias neutras.",
+        "description": "Tono complementario para barra lateral, encabezados oscuros y textos de contraste.",
         "category": ParameterCategory.UI,
         "input_type": "color",
+    },
+    "ACCENT_COLOR": {
+        "key": "ACCENT_COLOR",
+        "data_type": "STRING",
+        "default": "#0EA5E9",
+        "label": "Color de Acento",
+        "description": "Color de énfasis para indicadores, enlaces destacados y elementos interactivos.",
+        "category": ParameterCategory.UI,
+        "input_type": "color",
+    },
+    "ENABLE_ANIMATIONS": {
+        "key": "ENABLE_ANIMATIONS",
+        "data_type": "BOOLEAN",
+        "default": "true",
+        "label": "Animaciones en la Interfaz",
+        "description": "Activa o desactiva efectos visuales y transiciones en la interfaz de usuario.",
+        "category": ParameterCategory.UI,
+        "input_type": "switch",
     },
     "SIDEBAR_COLLAPSED": {
         "key": "SIDEBAR_COLLAPSED",

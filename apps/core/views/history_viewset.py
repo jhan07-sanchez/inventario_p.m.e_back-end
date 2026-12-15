@@ -120,7 +120,9 @@ class SystemHistoryViewSet(BaseGenericViewSet):
             from apps.products.models import Product
 
             return queryset.filter(
-                product_id__in=Product.all_objects.filter(company_id=company_id).values("pk")
+                product_id__in=Product.all_objects.filter(company_id=company_id).values(
+                    "pk"
+                )
             )
         if model_key == "inventorymovement":
             from apps.inventory.models import Inventory
@@ -148,9 +150,9 @@ class SystemHistoryViewSet(BaseGenericViewSet):
             from apps.invoices.models import Invoice
 
             return queryset.filter(
-                invoice_id__in=Invoice.all_objects.filter(
-                    company_id=company_id
-                ).values("pk")
+                invoice_id__in=Invoice.all_objects.filter(company_id=company_id).values(
+                    "pk"
+                )
             )
         if model_key == "cashmovement":
             from apps.cash.models import CashSession
@@ -166,7 +168,9 @@ class SystemHistoryViewSet(BaseGenericViewSet):
             from apps.sales.models import Sale
 
             sale_ids = Sale.all_objects.filter(company_id=company_id).values("pk")
-            purchase_ids = Purchase.all_objects.filter(company_id=company_id).values("pk")
+            purchase_ids = Purchase.all_objects.filter(company_id=company_id).values(
+                "pk"
+            )
             cash_pay_ids = CashMovement.all_objects.filter(
                 cash_session__company_id=company_id,
                 payment_id__isnull=False,
@@ -247,9 +251,7 @@ class SystemHistoryViewSet(BaseGenericViewSet):
                 audit_qs = audit_qs.filter(company_id=company_id)
             else:
                 # Usuario legado sin membresía: solo auditorías globales creadas por él o sin empresa
-                audit_qs = audit_qs.filter(
-                    company__isnull=True, user=request.user
-                )
+                audit_qs = audit_qs.filter(company__isnull=True, user=request.user)
 
             object_id = request.query_params.get("object_id")
             if object_id:

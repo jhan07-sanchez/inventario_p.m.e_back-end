@@ -20,21 +20,9 @@ class TenantService(BaseService[ModelType], Generic[ModelType]):
         self, data: dict[str, Any], company: Any
     ) -> None:
         """
-        Verifica que todas las claves foráneas pasadas pertenezcan a la misma empresa.
-        Previene la inyección de entidades ajenas (cross-tenant relational injection).
+        Delega la validación de integridad relacional multi-tenant en BaseService.
         """
-        comp_id = (
-            getattr(company, "id_company", None)
-            or getattr(company, "pk", None)
-            or company
-        )
-
-        for field_name, value in data.items():
-            if value is not None and hasattr(value, "company_id"):
-                if value.company_id != comp_id:
-                    raise ValidationError(
-                        f"La entidad relacionada '{field_name}' pertenece a otra empresa."
-                    )
+        super().validate_cross_tenant_integrity(data, company)
 
     @transaction.atomic
     def create_for_company(self, company: Any, **data: Any) -> ModelType:

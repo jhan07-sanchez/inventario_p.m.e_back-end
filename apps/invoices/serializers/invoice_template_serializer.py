@@ -8,10 +8,14 @@ from apps.invoices.models import InvoiceTemplate
 
 
 class InvoiceTemplateListSerializer(serializers.ModelSerializer):
+    is_global = serializers.SerializerMethodField()
+
     class Meta:
         model = InvoiceTemplate
         fields = (
             "id",
+            "company",
+            "is_global",
             "name",
             "document_type",
             "is_default",
@@ -19,12 +23,19 @@ class InvoiceTemplateListSerializer(serializers.ModelSerializer):
             "created_at",
         )
 
+    def get_is_global(self, obj) -> bool:
+        return obj.company_id is None
+
 
 class InvoiceTemplateRetrieveSerializer(serializers.ModelSerializer):
+    is_global = serializers.SerializerMethodField()
+
     class Meta:
         model = InvoiceTemplate
         fields = (
             "id",
+            "company",
+            "is_global",
             "name",
             "document_type",
             "header_content",
@@ -35,6 +46,9 @@ class InvoiceTemplateRetrieveSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         )
+
+    def get_is_global(self, obj) -> bool:
+        return obj.company_id is None
 
 
 class InvoiceTemplateCreateSerializer(serializers.Serializer):
@@ -102,12 +116,36 @@ class InvoiceTemplatePreviewSerializer(serializers.Serializer):
     )
 
 
+class InvoiceTemplatePreviewDraftSerializer(serializers.Serializer):
+    """
+    Serializer para previsualizar un borrador no persistido desde el editor visual.
+    """
+
+    document_type = serializers.ChoiceField(
+        choices=InvoiceTemplate.DocumentType.choices, required=True
+    )
+    name = serializers.CharField(max_length=150, required=False, default="Vista Previa")
+    header_content = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, default=""
+    )
+    body_content = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, default=""
+    )
+    footer_content = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, default=""
+    )
+    sample_data = serializers.DictField(
+        required=False,
+        allow_null=True,
+    )
+
+
 class InvoiceTemplatePreviewResponseSerializer(serializers.Serializer):
     """
     Serializer de respuesta para la vista previa de la plantilla.
     """
 
-    template_id = serializers.IntegerField()
+    template_id = serializers.IntegerField(allow_null=True)
     name = serializers.CharField()
     document_type = serializers.CharField()
     rendered_header = serializers.CharField()

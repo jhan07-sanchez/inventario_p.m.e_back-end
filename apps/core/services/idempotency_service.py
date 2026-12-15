@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Optional
 
+from django.core.files.uploadedfile import UploadedFile
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import DatabaseError, IntegrityError, transaction
 from django.utils import timezone
@@ -44,20 +45,38 @@ class IdempotencyService:
         return str(raw)
 
     @classmethod
+    def _normalize_for_hash(cls, value):
+        if isinstance(value, UploadedFile):
+            return {
+                "__file__": getattr(value, "name", ""),
+                "size": getattr(value, "size", 0),
+                "content_type": getattr(value, "content_type", ""),
+            }
+        if isinstance(value, dict):
+            return {str(k): cls._normalize_for_hash(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [cls._normalize_for_hash(item) for item in value]
+        return value
+
+    @classmethod
     def build_request_hash(
         cls,
         *,
         request,
         company_scope: str,
     ) -> str:
-        body = getattr(request, "data", None)
+        raw_body = getattr(request, "data", None)
+        meta = getattr(request, "META", None) or {}
         payload = {
             "method": getattr(request, "method", "POST"),
             "path": getattr(request, "path", ""),
+            "query": meta.get("QUERY_STRING", ""),
             "company_scope": company_scope,
-            "body": body,
+            "body": cls._normalize_for_hash(raw_body),
         }
-        canonical = json.dumps(payload, sort_keys=True, cls=DjangoJSONEncoder)
+        canonical = json.dumps(
+            payload, sort_keys=True, cls=DjangoJSONEncoder, default=str
+        )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     @classmethod
@@ -74,9 +93,24 @@ class IdempotencyService:
         scope: str,
         company_id: Optional[int],
         handler: Callable[[], Response],
+        required: bool = False,
     ) -> Response:
         raw_key = cls.extract_key(request)
         if raw_key is None:
+            if required:
+                return Response(
+                    {
+                        "success": False,
+                        "code": "IDEMPOTENCY_KEY_REQUIRED",
+                        "message": (
+                            "Esta operación requiere el encabezado "
+                            "Idempotency-Key para evitar registros duplicados."
+                        ),
+                        "data": None,
+                        "errors": None,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             return handler()
 
         key = raw_key.strip()
@@ -225,6 +259,8 @@ class IdempotencyService:
                 status=status.HTTP_409_CONFLICT,
             )
 
+        prev_active = getattr(request, "_idempotency_active", False)
+        request._idempotency_active = True
         try:
             response = handler()
         except Exception:
@@ -240,6 +276,8 @@ class IdempotencyService:
                     exc_info=True,
                 )
             raise
+        finally:
+            request._idempotency_active = prev_active
 
         status_code = getattr(response, "status_code", 500)
         if 200 <= status_code < 300:

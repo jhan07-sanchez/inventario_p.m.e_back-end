@@ -36,6 +36,12 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
 
 class InvoiceListSerializer(serializers.ModelSerializer):
     template_name = serializers.CharField(source="template.name", read_only=True)
+    sale_number = serializers.SerializerMethodField()
+    sale_status = serializers.SerializerMethodField()
+    customer_name = serializers.SerializerMethodField()
+    total_paid = serializers.SerializerMethodField()
+    pending_balance = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
 
     class Meta:
         model = Invoice
@@ -50,11 +56,69 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             "template_name",
             "purchase",
             "sale",
+            "sale_number",
+            "sale_status",
+            "customer_name",
             "subtotal",
             "total",
+            "total_paid",
+            "pending_balance",
+            "payment_status",
             "is_active",
             "created_at",
         )
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_sale_number(self, obj):
+        sale = getattr(obj, "sale", None)
+        return sale.sale_number if sale else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_sale_status(self, obj):
+        sale = getattr(obj, "sale", None)
+        return sale.status if sale else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_customer_name(self, obj):
+        sale = getattr(obj, "sale", None)
+        if sale:
+            if sale.customer:
+                return (
+                    sale.customer.business_name
+                    or f"{sale.customer.first_name} {sale.customer.last_name}".strip()
+                    or sale.customer.document_number
+                )
+            return "Consumidor Final"
+        purchase = getattr(obj, "purchase", None)
+        if purchase and getattr(purchase, "supplier", None):
+            sup = purchase.supplier
+            return (
+                sup.business_name
+                or f"{sup.first_name} {sup.last_name}".strip()
+                or sup.document_number
+            )
+        return ""
+
+    def _get_cached_pay(self, obj) -> dict:
+        if hasattr(obj, "_cached_payment_info"):
+            return obj._cached_payment_info
+        return {
+            "total_paid": Decimal("0.00"),
+            "pending_balance": obj.total,
+            "payment_status": "UNPAID",
+        }
+
+    @extend_schema_field(OpenApiTypes.DECIMAL)
+    def get_total_paid(self, obj):
+        return self._get_cached_pay(obj)["total_paid"]
+
+    @extend_schema_field(OpenApiTypes.DECIMAL)
+    def get_pending_balance(self, obj):
+        return self._get_cached_pay(obj)["pending_balance"]
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_payment_status(self, obj):
+        return self._get_cached_pay(obj)["payment_status"]
 
 
 class InvoiceRetrieveSerializer(serializers.ModelSerializer):
@@ -63,6 +127,15 @@ class InvoiceRetrieveSerializer(serializers.ModelSerializer):
     total_paid = serializers.SerializerMethodField()
     pending_balance = serializers.SerializerMethodField()
     payment_status = serializers.SerializerMethodField()
+    company_logo_url = serializers.SerializerMethodField()
+    customer_name = serializers.SerializerMethodField()
+    customer_document = serializers.SerializerMethodField()
+    customer_address = serializers.SerializerMethodField()
+    customer_phone = serializers.SerializerMethodField()
+    payment_method = serializers.SerializerMethodField()
+    amount_received = serializers.SerializerMethodField()
+    change_amount = serializers.SerializerMethodField()
+    sale_number = serializers.SerializerMethodField()
 
     class Meta:
         model = Invoice
@@ -89,11 +162,120 @@ class InvoiceRetrieveSerializer(serializers.ModelSerializer):
             "company_address_snapshot",
             "company_phone_snapshot",
             "company_email_snapshot",
+            "company_city_snapshot",
+            "company_receipt_footer_snapshot",
+            "company_logo_url",
+            "customer_name",
+            "customer_document",
+            "customer_address",
+            "customer_phone",
+            "payment_method",
+            "amount_received",
+            "change_amount",
+            "sale_number",
             "items",
             "is_active",
             "created_at",
             "updated_at",
         )
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_company_logo_url(self, obj):
+        company = getattr(obj, "company", None)
+        if company and getattr(company, "logo", None):
+            request = self.context.get("request")
+            return (
+                request.build_absolute_uri(company.logo.url)
+                if request
+                else company.logo.url
+            )
+        return None
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_customer_name(self, obj):
+        sale = getattr(obj, "sale", None)
+        if sale:
+            if sale.customer:
+                return (
+                    sale.customer.business_name
+                    or f"{sale.customer.first_name} {sale.customer.last_name}".strip()
+                    or sale.customer.document_number
+                )
+            return "Consumidor Final"
+        purchase = getattr(obj, "purchase", None)
+        if purchase and getattr(purchase, "supplier", None):
+            sup = purchase.supplier
+            return (
+                sup.business_name
+                or f"{sup.first_name} {sup.last_name}".strip()
+                or sup.document_number
+            )
+            return None
+
+    def _sale_customer(self, obj):
+        sale = getattr(obj, "sale", None)
+        return getattr(sale, "customer", None) if sale else None
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_customer_document(self, obj):
+        customer = self._sale_customer(obj)
+        if not customer:
+            purchase = getattr(obj, "purchase", None)
+            supplier = getattr(purchase, "supplier", None) if purchase else None
+            if supplier:
+                doc_type = getattr(supplier, "document_type", "") or ""
+                doc_number = getattr(supplier, "document_number", "") or ""
+                return f"{doc_type} {doc_number}".strip()
+            return ""
+        doc_type = customer.document_type or ""
+        doc_number = customer.document_number or ""
+        return f"{doc_type} {doc_number}".strip()
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_customer_address(self, obj):
+        customer = self._sale_customer(obj)
+        if customer:
+            return customer.address or ""
+        purchase = getattr(obj, "purchase", None)
+        supplier = getattr(purchase, "supplier", None) if purchase else None
+        return getattr(supplier, "address", "") or "" if supplier else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_customer_phone(self, obj):
+        customer = self._sale_customer(obj)
+        if customer:
+            return customer.mobile or customer.phone or ""
+        purchase = getattr(obj, "purchase", None)
+        supplier = getattr(purchase, "supplier", None) if purchase else None
+        if not supplier:
+            return ""
+        return getattr(supplier, "mobile", None) or getattr(supplier, "phone", "") or ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_payment_method(self, obj):
+        sale = getattr(obj, "sale", None)
+        if sale:
+            return sale.payment_method or ""
+        return ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_amount_received(self, obj):
+        sale = getattr(obj, "sale", None)
+        if sale and sale.amount_received is not None:
+            return str(sale.amount_received)
+        return None
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_change_amount(self, obj):
+        sale = getattr(obj, "sale", None)
+        if sale and sale.change_amount is not None:
+            return str(sale.change_amount)
+        return None
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_sale_number(self, obj):
+        sale = getattr(obj, "sale", None)
+        return sale.sale_number if sale else ""
 
     def _get_payment_info(self, obj):
         if not hasattr(obj, "_cached_payment_info"):
@@ -107,11 +289,10 @@ class InvoiceRetrieveSerializer(serializers.ModelSerializer):
             if obj.purchase_id:
                 from apps.purchases.selectors.purchase_selector import PurchaseSelector
 
-                paid = Payment.objects.filter(
-                    PurchaseSelector.get_purchase_payment_filter(obj.purchase_id),
-                    status=Payment.PaymentStatus.COMPLETED,
-                    is_active=True,
-                ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+                paid = PurchaseSelector.get_purchase_paid_total(
+                    obj.purchase_id,
+                    company_id=getattr(obj, "company_id", None),
+                )
             elif obj.sale_id:
                 paid = Payment.objects.filter(
                     sale_id=obj.sale_id,

@@ -15,8 +15,68 @@ from apps.core.utils.api_response import ApiResponse
 
 class BaseResponseMixin:
     """
-    Mixin con helpers de respuestas estandarizadas para la API.
+    Mixin con helpers de respuestas estandarizadas e idempotencia HTTP transversal.
     """
+
+    auto_idempotent_methods: tuple[str, ...] = ()
+    idempotency_exempt_actions: tuple[str, ...] = (
+        "preview",
+        "preview_draft",
+        "metadata",
+    )
+
+    def _get_default_idempotency_scope(self, request) -> str:
+        action_name = (
+            getattr(self, "action", None) or getattr(request, "method", "POST").lower()
+        )
+        return f"http.{self.__class__.__name__.lower()}.{action_name}"
+
+    def initial(self, request, *args, **kwargs):
+        """
+        Ejecuta inicialización DRF (auth/permisos/throttle) y aplica protección
+        automática con Idempotency-Key en mutaciones HTTP cuando el cliente
+        envía el encabezado.
+        """
+        super().initial(request, *args, **kwargs)
+        if not self.auto_idempotent_methods:
+            return
+
+        method = (getattr(request, "method", "") or "").upper()
+        if method not in self.auto_idempotent_methods:
+            return
+
+        action_name = getattr(self, "action", None)
+        if action_name in self.idempotency_exempt_actions:
+            return
+
+        from apps.core.services.idempotency_service import IdempotencyService
+
+        if IdempotencyService.extract_key(request) is None:
+            return
+
+        if getattr(request, "_idempotency_wrapped", False) or getattr(
+            request, "_idempotency_active", False
+        ):
+            return
+
+        method_attr = method.lower()
+        orig_handler = getattr(self, method_attr, None)
+        if orig_handler is None:
+            return
+
+        scope = self._get_default_idempotency_scope(request)
+
+        def _idempotent_http_handler(req, *h_args, **h_kwargs):
+            req._idempotency_wrapped = True
+            return IdempotencyService.execute(
+                request=req,
+                scope=scope,
+                company_id=self.get_company_id(req),
+                handler=lambda: orig_handler(req, *h_args, **h_kwargs),
+                required=False,
+            )
+
+        setattr(self, method_attr, _idempotent_http_handler)
 
     def get_company_id(self, request=None) -> int | None:
         """
@@ -84,11 +144,22 @@ class BaseResponseMixin:
 
     handle_validation_error = handler_validation_error
 
-    def run_idempotent(self, request, scope: str, handler):
+    def run_idempotent(
+        self,
+        request,
+        scope: str,
+        handler,
+        *,
+        required: bool = False,
+    ):
         """
         Ejecuta un handler protegido contra duplicación mediante Idempotency-Key
         cuando el cliente envía dicho encabezado, aislado estrictamente al tenant.
+        Las operaciones críticas pueden exigir el encabezado.
         """
+        if getattr(request, "_idempotency_active", False):
+            return handler()
+
         from apps.core.services.idempotency_service import IdempotencyService
 
         return IdempotencyService.execute(
@@ -96,6 +167,7 @@ class BaseResponseMixin:
             scope=scope,
             company_id=self.get_company_id(request),
             handler=handler,
+            required=required,
         )
 
 
@@ -106,9 +178,7 @@ class TenantIsolationMixin:
     """
 
     def _apply_tenant_filter(self, qs, company_id=None, company_ids=None):
-        return apply_tenant_filter(
-            qs, company_id=company_id, company_ids=company_ids
-        )
+        return apply_tenant_filter(qs, company_id=company_id, company_ids=company_ids)
 
     def isolate_queryset(self, qs):
         """
@@ -126,7 +196,9 @@ class TenantIsolationMixin:
             model = getattr(qs, "model", None)
             return qs.none() if is_tenant_model(model) else qs
 
-        company_id = self.get_company_id(request) if hasattr(self, "get_company_id") else None
+        company_id = (
+            self.get_company_id(request) if hasattr(self, "get_company_id") else None
+        )
         is_superuser = bool(getattr(user, "is_superuser", False))
 
         # Superusuario sin X-Company-ID opera de forma global; con X-Company-ID queda aislado a esa empresa
@@ -173,9 +245,11 @@ class TenantIsolationMixin:
 class BaseViewSet(TenantIsolationMixin, BaseResponseMixin, ModelViewSet):
     """
     ViewSet base para todos los módulos de inventario-pme (CRUD completo).
-    Incorpora aislamiento multi-tenant automático, inyección de contexto empresarial
-    y blindaje contra Mass Assignment e IDOR.
+    Incorpora aislamiento multi-tenant automático, inyección de contexto empresarial,
+    idempotencia automática por encabezado Idempotency-Key y blindaje contra Mass Assignment e IDOR.
     """
+
+    auto_idempotent_methods = ("POST", "PUT", "PATCH", "DELETE")
 
     def get_serializer(self, *args, **kwargs):
         """
@@ -320,8 +394,10 @@ class BaseViewSet(TenantIsolationMixin, BaseResponseMixin, ModelViewSet):
 class BaseGenericViewSet(TenantIsolationMixin, BaseResponseMixin, GenericViewSet):
     """
     ViewSet base no opinado para módulos con acciones personalizadas sin CRUD forzado.
-    Incorpora aislamiento multi-tenant automático.
+    Incorpora aislamiento multi-tenant automático e idempotencia HTTP por encabezado.
     """
+
+    auto_idempotent_methods = ("POST", "PUT", "PATCH", "DELETE")
 
     def get_serializer(self, *args, **kwargs):
         if "data" in kwargs and hasattr(kwargs["data"], "copy"):
@@ -349,4 +425,4 @@ class BaseReadOnlyViewSet(
     Incorpora aislamiento multi-tenant estricto y estandarización de respuestas ApiResponse.
     """
 
-    pass
+    auto_idempotent_methods = ()

@@ -201,7 +201,7 @@ class GlobalParameterViewSet(BaseViewSet):
         param = GlobalParameterSelector.get_parameter_by_id(kwargs["pk"])
 
         try:
-            GlobalParameterService.deactivate_parameter(param)
+            GlobalParameterService.deactivate_parameter(param, user=request.user)
             return self.success_response(
                 message="Parámetro desactivado correctamente.",
                 code="GLOBAL_PARAMETER_DELETED",
@@ -222,7 +222,7 @@ class GlobalParameterViewSet(BaseViewSet):
         param = GlobalParameterSelector.get_parameter_by_id(pk, include_deleted=True)
 
         try:
-            GlobalParameterService.restore_parameter(param)
+            GlobalParameterService.restore_parameter(param, user=request.user)
             serializer = GlobalParameterSerializer(param)
             return self.success_response(
                 message="Parámetro restaurado correctamente.",

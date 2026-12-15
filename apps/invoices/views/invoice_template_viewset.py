@@ -22,6 +22,7 @@ from apps.invoices.selectors.invoice_template_selector import InvoiceTemplateSel
 from apps.invoices.serializers.invoice_template_serializer import (
     InvoiceTemplateCreateSerializer,
     InvoiceTemplateListSerializer,
+    InvoiceTemplatePreviewDraftSerializer,
     InvoiceTemplatePreviewResponseSerializer,
     InvoiceTemplatePreviewSerializer,
     InvoiceTemplateRetrieveSerializer,
@@ -45,52 +46,37 @@ class InvoiceTemplateViewSet(BaseViewSet):
     def get_permissions(self):
         """
         Retorna los permisos requeridos según la acción.
+        Permite acceso desde el módulo de Facturación o desde el Centro de Configuración.
         """
+        view_perm = HasPermission("invoices.view") | HasPermission("settings.view")
+        create_perm = HasPermission("invoices.create") | HasPermission(
+            "settings.update"
+        )
+        update_perm = HasPermission("invoices.update") | HasPermission(
+            "settings.update"
+        )
+        delete_perm = HasPermission("invoices.delete") | HasPermission(
+            "settings.update"
+        )
+
         permission_map = {
-            "list": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.view"),
-            ),
-            "retrieve": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.view"),
-            ),
-            "preview": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.view"),
-            ),
-            "create": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.create"),
-            ),
-            "update": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.update"),
-            ),
-            "partial_update": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.update"),
-            ),
-            "set_default": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.update"),
-            ),
-            "destroy": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.delete"),
-            ),
-            "restore": (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.update"),
-            ),
+            "list": (IsAuthenticatedAndActive, view_perm),
+            "retrieve": (IsAuthenticatedAndActive, view_perm),
+            "preview": (IsAuthenticatedAndActive, view_perm),
+            "preview_draft": (IsAuthenticatedAndActive, view_perm),
+            "variables": (IsAuthenticatedAndActive, view_perm),
+            "starter_template": (IsAuthenticatedAndActive, view_perm),
+            "create": (IsAuthenticatedAndActive, create_perm),
+            "update": (IsAuthenticatedAndActive, update_perm),
+            "partial_update": (IsAuthenticatedAndActive, update_perm),
+            "set_default": (IsAuthenticatedAndActive, update_perm),
+            "destroy": (IsAuthenticatedAndActive, delete_perm),
+            "restore": (IsAuthenticatedAndActive, update_perm),
         }
 
         classes = permission_map.get(
             self.action,
-            (
-                IsAuthenticatedAndActive,
-                HasPermission("invoices.view"),
-            ),
+            (IsAuthenticatedAndActive, view_perm),
         )
 
         return [permission() for permission in classes]
@@ -145,6 +131,9 @@ class InvoiceTemplateViewSet(BaseViewSet):
 
         if self.action == "preview":
             return InvoiceTemplatePreviewSerializer
+
+        if self.action == "preview_draft":
+            return InvoiceTemplatePreviewDraftSerializer
 
         return InvoiceTemplateRetrieveSerializer
 
@@ -366,6 +355,8 @@ class InvoiceTemplateViewSet(BaseViewSet):
             preview_data = InvoiceTemplateService.preview_template(
                 template=template,
                 sample_data=sample_data,
+                request=request,
+                company_id=self.get_company_id(request),
             )
             response_serializer = InvoiceTemplatePreviewResponseSerializer(preview_data)
             return self.success_response(
@@ -379,6 +370,81 @@ class InvoiceTemplateViewSet(BaseViewSet):
                 exception,
                 message="No fue posible generar la vista previa.",
             )
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="preview-draft",
+    )
+    def preview_draft(self, request):
+        """
+        Genera una vista previa HTML segura para un borrador no guardado del editor visual.
+        """
+        serializer = InvoiceTemplatePreviewDraftSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        v = serializer.validated_data
+
+        try:
+            preview_data = InvoiceTemplateService.render_preview_sections(
+                document_type=v["document_type"],
+                name=v.get("name", "Vista Previa"),
+                header_content=v.get("header_content", ""),
+                body_content=v.get("body_content", ""),
+                footer_content=v.get("footer_content", ""),
+                company_id=self.get_company_id(request),
+                sample_data=v.get("sample_data"),
+                request=request,
+                template_id=None,
+            )
+            response_serializer = InvoiceTemplatePreviewResponseSerializer(preview_data)
+            return self.success_response(
+                message="Vista previa de borrador generada correctamente.",
+                code="INVOICE_TEMPLATE_DRAFT_PREVIEW_GENERATED",
+                data=response_serializer.data,
+                status_code=status.HTTP_200_OK,
+            )
+        except ValidationError as exception:
+            return self.handle_validation_error(
+                exception,
+                message="La plantilla contiene errores de sintaxis o seguridad.",
+            )
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="variables",
+    )
+    def variables(self, request):
+        """Retorna el catálogo de variables seguras soportadas por el motor de plantillas."""
+        return self.success_response(
+            message="Variables de plantilla obtenidas correctamente.",
+            code="INVOICE_TEMPLATE_VARIABLES_FETCHED",
+            data=InvoiceTemplateService.get_variables_catalog(),
+            status_code=status.HTTP_200_OK,
+        )
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="starter-template",
+    )
+    def starter_template(self, request):
+        """Retorna la plantilla base recomendada según el tipo de documento."""
+        doc_type = request.query_params.get(
+            "document_type", InvoiceTemplate.DocumentType.SALE_INVOICE
+        )
+        if doc_type not in InvoiceTemplate.DocumentType.values:
+            return self.error_response(
+                message="Tipo de documento inválido.",
+                code="INVALID_DOCUMENT_TYPE",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        return self.success_response(
+            message="Plantilla base obtenida correctamente.",
+            code="INVOICE_TEMPLATE_STARTER_FETCHED",
+            data=InvoiceTemplateService.get_default_starter_template(doc_type),
+            status_code=status.HTTP_200_OK,
+        )
 
     @invoice_template_set_default_schema
     @action(

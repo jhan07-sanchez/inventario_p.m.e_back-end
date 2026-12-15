@@ -4,6 +4,7 @@ from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 
+from apps.core.helpers.boolean_parser import parse_bool
 from apps.core.views.base_viewset import BaseViewSet
 from apps.notifications.selectors.notification_selector import NotificationSelector
 from apps.notifications.serializers.notification_serializer import (
@@ -29,6 +30,7 @@ class NotificationViewSet(BaseViewSet):
 
     permission_classes = [IsAuthenticated]
     serializer_class = NotificationSerializer
+    lookup_value_regex = r"\d+"
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -45,10 +47,7 @@ class NotificationViewSet(BaseViewSet):
 
         # Si el usuario es superuser o staff y no hay company_id especificado,
         # incluye notificaciones globales de SaaS
-        is_read_param = self.request.query_params.get("is_read")
-        is_read = None
-        if is_read_param is not None:
-            is_read = is_read_param.lower() in ("true", "1")
+        is_read = parse_bool(self.request.query_params.get("is_read"))
 
         category = self.request.query_params.get("category")
         priority = self.request.query_params.get("priority")

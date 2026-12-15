@@ -152,9 +152,7 @@ class FinancialAccountService(BaseService[FinancialAccount]):
         if company_id is None and not allow_all:
             raise FinancialAccountNotFoundException()
         try:
-            qs = FinancialAccount.all_objects.select_for_update().filter(
-                pk=account_id
-            )
+            qs = FinancialAccount.all_objects.select_for_update().filter(pk=account_id)
             if company_id is not None:
                 qs = qs.filter(company_id=company_id)
             account = qs.get()

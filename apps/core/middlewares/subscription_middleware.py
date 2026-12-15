@@ -182,7 +182,9 @@ class SubscriptionMiddleware:
             # B. Si el método es de escritura y la suscripción no existe o no permite escribir
             if request.method not in self.SAFE_METHODS:
                 subscription = SubscriptionSelector.get_current_subscription(company)
-                contact_whatsapp, contact_email = SubscriptionContactService.get_channels(company)
+                contact_whatsapp, contact_email = (
+                    SubscriptionContactService.get_channels(company)
+                )
 
                 # CASO 0: Empresa suspendida o cancelada administrativamente
                 if getattr(company, "status", None) in ("SUSPENDED", "CANCELLED"):
@@ -225,9 +227,7 @@ class SubscriptionMiddleware:
                 # CASO 2: Suscripción vencida, cancelada o en modo solo lectura
                 if not subscription.can_write:
                     status_name = (
-                        "EXPIRED"
-                        if subscription.is_expired
-                        else subscription.status
+                        "EXPIRED" if subscription.is_expired else subscription.status
                     )
                     return JsonResponse(
                         {
@@ -251,7 +251,9 @@ class SubscriptionMiddleware:
             if request.method not in self.SAFE_METHODS:
                 user = getattr(request, "user", None)
                 if not user or not getattr(user, "is_superuser", False):
-                    contact_whatsapp, contact_email = SubscriptionContactService.get_channels(None)
+                    contact_whatsapp, contact_email = (
+                        SubscriptionContactService.get_channels(None)
+                    )
                     return JsonResponse(
                         {
                             "success": False,

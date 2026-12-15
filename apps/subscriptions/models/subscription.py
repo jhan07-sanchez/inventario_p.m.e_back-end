@@ -100,7 +100,11 @@ class Subscription(ActiveModel):
         - CANCELLED o EXPIRED: NUNCA están en período de gracia.
         - ACTIVE o PAST_DUE: True si now > end_date y now <= end_date + grace_period_days, con grace_period_days > 0.
         """
-        if self.status in [self.Status.TRIAL, self.Status.CANCELLED, self.Status.EXPIRED]:
+        if self.status in [
+            self.Status.TRIAL,
+            self.Status.CANCELLED,
+            self.Status.EXPIRED,
+        ]:
             return False
 
         if not self.grace_period_days or self.grace_period_days <= 0:
@@ -122,7 +126,10 @@ class Subscription(ActiveModel):
         - TRIAL: Vencida si now > end_date (sin período de gracia).
         - ACTIVE / PAST_DUE: Vencida si now > end_date + grace_period_days (o now > end_date si grace_period_days <= 0).
         """
-        if not self.is_active or self.status in [self.Status.EXPIRED, self.Status.CANCELLED]:
+        if not self.is_active or self.status in [
+            self.Status.EXPIRED,
+            self.Status.CANCELLED,
+        ]:
             return True
 
         now = timezone.now()

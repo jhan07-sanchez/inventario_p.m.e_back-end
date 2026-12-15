@@ -2,6 +2,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
+from apps.saas_admin.constants import resolve_profile_from_role_name
 from apps.users.models import Role
 
 User = get_user_model()
@@ -54,7 +55,9 @@ class SaaSTeamListSerializer(serializers.ModelSerializer):
     def get_role_display(self, obj: User) -> str:
         if obj.is_superuser:
             return "Propietario / Superadministrador"
-        user_role = obj.user_roles.filter(role__is_active=True).first()
+        user_role = obj.user_roles.filter(
+            role__company__isnull=True, role__is_active=True
+        ).first()
         if user_role and user_role.role:
             return user_role.role.role_name
         return "Personal Interno"
@@ -62,16 +65,12 @@ class SaaSTeamListSerializer(serializers.ModelSerializer):
     def get_saas_profile(self, obj: User) -> str:
         if obj.is_superuser:
             return "SUPERADMIN"
-        user_role = obj.user_roles.filter(role__is_active=True).first()
-        if user_role and user_role.role:
-            name = user_role.role.role_name.upper()
-            if "SOPORTE" in name:
-                return "SUPPORT"
-            if "VENTAS" in name or "COMERCIAL" in name:
-                return "SALES"
-            if "FINANZAS" in name:
-                return "FINANCE"
-        return "STAFF"
+        user_role = obj.user_roles.filter(
+            role__company__isnull=True, role__is_active=True
+        ).first()
+        return resolve_profile_from_role_name(
+            user_role.role.role_name if user_role and user_role.role else None
+        )
 
 
 class SaaSTeamDetailSerializer(serializers.ModelSerializer):
@@ -111,19 +110,17 @@ class SaaSTeamDetailSerializer(serializers.ModelSerializer):
     def get_saas_profile(self, obj: User) -> str:
         if obj.is_superuser:
             return "SUPERADMIN"
-        user_role = obj.user_roles.filter(role__is_active=True).first()
-        if user_role and user_role.role:
-            name = user_role.role.role_name.upper()
-            if "SOPORTE" in name:
-                return "SUPPORT"
-            if "VENTAS" in name or "COMERCIAL" in name:
-                return "SALES"
-            if "FINANZAS" in name:
-                return "FINANCE"
-        return "STAFF"
+        user_role = obj.user_roles.filter(
+            role__company__isnull=True, role__is_active=True
+        ).first()
+        return resolve_profile_from_role_name(
+            user_role.role.role_name if user_role and user_role.role else None
+        )
 
     def get_roles(self, obj: User) -> list[dict]:
-        user_roles = obj.user_roles.filter(role__is_active=True).select_related("role")
+        user_roles = obj.user_roles.filter(
+            role__company__isnull=True, role__is_active=True
+        ).select_related("role")
         return [SaaSRoleSummarySerializer(ur.role).data for ur in user_roles if ur.role]
 
     def get_recent_activity(self, obj: User) -> list[dict]:

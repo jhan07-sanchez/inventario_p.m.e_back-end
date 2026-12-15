@@ -351,9 +351,7 @@ class ProductViewSet(BaseViewSet):
         Restaura un producto previamente desactivado.
         """
 
-        qs = self.isolate_queryset(
-            ProductSelector().get_queryset(include_deleted=True)
-        )
+        qs = self.isolate_queryset(ProductSelector().get_queryset(include_deleted=True))
         product = get_object_or_404(qs, id_product=pk)
 
         try:

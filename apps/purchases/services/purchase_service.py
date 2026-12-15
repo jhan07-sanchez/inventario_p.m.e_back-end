@@ -95,6 +95,12 @@ class PurchaseService(BaseService[Purchase]):
             prod_qs = prod_qs.filter(company_id=company_id)
         products_map = {p.id_product: p for p in prod_qs}
 
+        from apps.configuration.services.monetary_service import MonetaryService
+
+        rounding_ctx = MonetaryService.get_rounding_context(company_id)
+        dec_places = rounding_ctx.get("DECIMAL_PLACES")
+        round_mode = rounding_ctx.get("ROUNDING_MODE")
+
         # Crear los detalles
         for detail_dto in dto.details:
             product = products_map.get(detail_dto.product_id)
@@ -114,7 +120,12 @@ class PurchaseService(BaseService[Purchase]):
             if detail_dto.unit_price < Decimal("0.00"):
                 raise ValidationError("El precio unitario no puede ser negativo.")
 
-            subtotal_line = detail_dto.quantity * detail_dto.unit_price
+            subtotal_line = MonetaryService.round_amount(
+                detail_dto.quantity * detail_dto.unit_price,
+                company_id=company_id,
+                decimal_places=dec_places,
+                rounding_mode=round_mode,
+            )
 
             PurchaseDetail.objects.create(
                 purchase=purchase,
@@ -128,8 +139,18 @@ class PurchaseService(BaseService[Purchase]):
             total_sum += subtotal_line
 
         # Actualizar totales
-        purchase.subtotal = subtotal_sum
-        purchase.total = total_sum
+        purchase.subtotal = MonetaryService.round_amount(
+            subtotal_sum,
+            company_id=company_id,
+            decimal_places=dec_places,
+            rounding_mode=round_mode,
+        )
+        purchase.total = MonetaryService.round_amount(
+            total_sum,
+            company_id=company_id,
+            decimal_places=dec_places,
+            rounding_mode=round_mode,
+        )
         purchase.save(update_fields=["subtotal", "total", "updated_at"])
 
         DashboardMetricsService.invalidate_purchases_cache(
@@ -310,26 +331,39 @@ class PurchaseService(BaseService[Purchase]):
         # --- Generación de Factura Automática ---
         from django.utils import timezone
 
+        from apps.configuration.services.company_parameter_service import (
+            CompanyParameterService,
+        )
         from apps.invoices.dto.invoice_dto import InvoiceCreateDTO, InvoiceItemCreateDTO
         from apps.invoices.models import Invoice, InvoiceTemplate
+        from apps.invoices.selectors.invoice_template_selector import (
+            InvoiceTemplateSelector,
+        )
         from apps.invoices.services.invoice_service import InvoiceService
 
-        # Buscar plantilla por defecto estrictamente dentro de la empresa (o plantilla global)
-        base_tmpl_qs = InvoiceTemplate.objects.filter(
-            document_type=InvoiceTemplate.DocumentType.PURCHASE_INVOICE,
-            is_active=True,
-        ).order_by("-is_default")
-        template = None
-        if purchase.company_id is not None:
-            template = base_tmpl_qs.filter(company_id=purchase.company_id).first()
-        if template is None:
-            template = base_tmpl_qs.filter(company__isnull=True).first()
+        template = InvoiceTemplateSelector.resolve_active_template(
+            InvoiceTemplate.DocumentType.PURCHASE_INVOICE,
+            company_id=purchase.company_id,
+        )
 
         if not template:
             raise ValidationError(
                 "No existe una plantilla de factura de compra activa para la empresa. "
                 "Por favor configure una plantilla en el módulo de facturación antes de procesar compras."
             )
+
+        invoice_prefix = (
+            str(
+                CompanyParameterService.get_typed_value(
+                    "INVOICE_PREFIX",
+                    company_id=purchase.company_id,
+                    default="FAC",
+                )
+                or "FAC"
+            )
+            .strip()
+            .upper()
+        )
 
         # Preparar DTO para la factura
         items_dto = [
@@ -344,7 +378,7 @@ class PurchaseService(BaseService[Purchase]):
         invoice_dto = InvoiceCreateDTO(
             document_type=Invoice.DocumentType.PURCHASE_INVOICE,
             template_id=template.id,
-            invoice_number=f"FAC-CMP-{purchase.id_purchase:06d}",
+            invoice_number=f"{invoice_prefix}-CMP-{purchase.id_purchase:06d}",
             issue_date=timezone.now().date(),
             purchase_id=purchase.pk,
             notes=f"Factura generada automáticamente por compra #{purchase.id_purchase}",

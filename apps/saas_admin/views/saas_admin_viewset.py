@@ -1,9 +1,12 @@
 from dataclasses import asdict
 
+from django.core.exceptions import PermissionDenied
+from rest_framework import status
 from rest_framework.decorators import action
 
 from apps.company_info.models import CompanyInfo
 from apps.core.pagination.custom_pagination import CustomPagination
+from apps.core.security.services.permission_service import PermissionService
 from apps.core.views.base_viewset import BaseGenericViewSet
 from apps.saas_admin.docs.saas_admin_docs import (
     saas_global_metrics_schema,
@@ -12,14 +15,20 @@ from apps.saas_admin.docs.saas_admin_docs import (
     saas_tenant_impersonate_schema,
     saas_tenant_list_schema,
 )
-from apps.saas_admin.permissions import IsSaaSAdmin
+from apps.saas_admin.permissions import (
+    HasAnySaaSPermission,
+    HasSaaSPermission,
+    IsSaaSAdmin,
+)
 from apps.saas_admin.selectors.saas_admin_selector import SaaSAdminSelector
 from apps.saas_admin.serializers.tenant_serializer import (
     GlobalMetricsSerializer,
     ImpersonateRequestSerializer,
     TenantActionSerializer,
+    TenantCreateSerializer,
     TenantDetailSerializer,
     TenantListSerializer,
+    TenantUpdateSerializer,
 )
 from apps.saas_admin.services.impersonation_service import ImpersonationService
 from apps.saas_admin.services.tenant_management_service import TenantManagementService
@@ -37,6 +46,49 @@ class SaaSAdminViewSet(BaseGenericViewSet):
     permission_classes = [IsSaaSAdmin]
     pagination_class = CustomPagination
     serializer_class = TenantListSerializer
+    lookup_value_regex = r"\d+"
+
+    def get_permissions(self):
+        if self.action == "end_impersonate":
+            return [IsSaaSAdmin()]
+        if self.action == "create":
+            return [IsSaaSAdmin(), HasSaaSPermission("saas.tenants.create")()]
+        if self.action in {"update", "partial_update"}:
+            return [IsSaaSAdmin(), HasSaaSPermission("saas.tenants.update")()]
+        if self.action == "impersonate":
+            return [IsSaaSAdmin(), HasSaaSPermission("saas.tenants.impersonate")()]
+        if self.action == "execute_action":
+            return [
+                IsSaaSAdmin(),
+                HasAnySaaSPermission(
+                    "saas.tenants.suspend", "saas.tenants.extend_trial"
+                )(),
+            ]
+        if self.action == "activity":
+            return [
+                IsSaaSAdmin(),
+                HasAnySaaSPermission("saas.tenants.view", "saas.audit.view")(),
+            ]
+        if self.action == "metrics":
+            return [
+                IsSaaSAdmin(),
+                HasAnySaaSPermission(
+                    "saas.dashboard.view",
+                    "saas.metrics.view",
+                    "saas.finance.view",
+                )(),
+            ]
+        return [
+            IsSaaSAdmin(),
+            HasAnySaaSPermission(
+                "saas.tenants.view",
+                "saas.tenants.create",
+                "saas.tenants.update",
+                "saas.tenants.suspend",
+                "saas.tenants.extend_trial",
+                "saas.tenants.impersonate",
+            )(),
+        ]
 
     def get_throttles(self):
         """Aplica alcances de limitación (throttling) específicos para acciones críticas."""
@@ -93,6 +145,64 @@ class SaaSAdminViewSet(BaseGenericViewSet):
             message="Detalle de empresa obtenido correctamente.",
         )
 
+    def create(self, request, *args, **kwargs):
+        """Crea atómicamente una nueva empresa cliente con propietario, suscripción y configuración base."""
+        serializer = TenantCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        result = TenantManagementService.create_tenant(
+            data=serializer.validated_data,
+            actor_user=request.user,
+        )
+
+        detail_data = SaaSAdminSelector.get_tenant_detail(
+            company_id=result["company"].id_company
+        )
+        response_payload = TenantDetailSerializer(detail_data).data
+        response_payload["owner_activation"] = result["owner_activation"]
+
+        return self.success_response(
+            data=response_payload,
+            code="SAAS_TENANT_CREATED",
+            message=f"Empresa '{result['company'].business_name}' registrada exitosamente.",
+            status_code=status.HTTP_201_CREATED,
+        )
+
+    def update(self, request, pk=None, *args, **kwargs):
+        """Actualiza información general y fiscal de una empresa."""
+        company_id = int(pk)
+        serializer = TenantUpdateSerializer(
+            data=request.data,
+            partial=True,
+            context={"company_id": company_id},
+        )
+        serializer.is_valid(raise_exception=True)
+
+        company = TenantManagementService.update_tenant(
+            company_id=company_id,
+            data=serializer.validated_data,
+            actor_user=request.user,
+        )
+
+        return self.success_response(
+            data=TenantListSerializer(company).data,
+            code="SAAS_TENANT_UPDATED",
+            message=f"Empresa '{company.business_name}' actualizada correctamente.",
+        )
+
+    def partial_update(self, request, pk=None, *args, **kwargs):
+        return self.update(request, pk=pk, *args, **kwargs)
+
+    @action(detail=True, methods=["get"], url_path="activity")
+    def activity(self, request, pk=None):
+        """Consulta el historial de auditoría y métricas de consumo de la empresa."""
+        data = SaaSAdminSelector.get_tenant_activity(company_id=int(pk))
+        return self.success_response(
+            data=data,
+            code="SAAS_TENANT_ACTIVITY_FETCHED",
+            message="Actividad reciente de la empresa obtenida correctamente.",
+        )
+
     @saas_global_metrics_schema
     @action(detail=False, methods=["get"], url_path="metrics")
     def metrics(self, request):
@@ -123,6 +233,20 @@ class SaaSAdminViewSet(BaseGenericViewSet):
         serializer.is_valid(raise_exception=True)
 
         dto = serializer.to_dto()
+
+        if not request.user.is_superuser:
+            required_perm = (
+                "saas.tenants.extend_trial"
+                if dto.action == "extend-trial"
+                else "saas.tenants.suspend"
+            )
+            if not PermissionService.user_has_permission(
+                request.user, required_perm, company_id=None
+            ):
+                raise PermissionDenied(
+                    f"No posee el permiso administrativo '{required_perm}'."
+                )
+
         result = TenantManagementService.execute_action(
             company_id=int(pk),
             dto=dto,

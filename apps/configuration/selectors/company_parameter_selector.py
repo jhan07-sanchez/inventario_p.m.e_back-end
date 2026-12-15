@@ -43,9 +43,7 @@ class CompanyParameterSelector(BaseSelector[CompanyParameter]):
         Retorna todos los parámetros configurados para una empresa,
         con filtro opcional por categoría.
         """
-        qs = cls().get_queryset(
-            company_id=company_id, include_deleted=include_deleted
-        )
+        qs = cls().get_queryset(company_id=company_id, include_deleted=include_deleted)
         if category:
             qs = qs.filter(category=category.strip().upper())
         return qs
@@ -74,15 +72,11 @@ class CompanyParameterSelector(BaseSelector[CompanyParameter]):
             if cached is not None:
                 return cached
 
-        qs = cls().get_queryset(
-            company_id=company_id, include_deleted=include_deleted
-        )
+        qs = cls().get_queryset(company_id=company_id, include_deleted=include_deleted)
         param = qs.filter(key=norm_key).first()
 
         if param and param.is_active and not include_deleted:
-            ConfigurationCacheService.set_company_parameter(
-                company_id, norm_key, param
-            )
+            ConfigurationCacheService.set_company_parameter(company_id, norm_key, param)
 
         return param
 

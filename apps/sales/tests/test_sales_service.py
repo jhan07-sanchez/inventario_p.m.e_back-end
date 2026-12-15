@@ -141,9 +141,10 @@ class SaleServiceTests(TestCase):
         permitir vender un producto con stock en 0 dejando current_stock negativo.
         """
         from django.core.exceptions import ValidationError
-        from apps.categories.models import Category
+
         from apps.cash.models.cash_register import CashRegister
         from apps.cash.models.cash_session import CashSession
+        from apps.categories.models import Category
         from apps.company_info.models import CompanyInfo
         from apps.configuration.models import CompanyParameter
 

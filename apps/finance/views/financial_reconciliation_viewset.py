@@ -117,42 +117,51 @@ class FinancialReconciliationViewSet(BaseViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        try:
-            recon = FinancialReconciliationService.create_reconciliation(
-                serializer.to_dto(),
-                user=request.user,
-                company_id=company_id,
-            )
-            output = FinancialReconciliationListSerializer(recon).data
-            return self.success_response(
-                message="Proceso de conciliación iniciado.",
-                code="FINANCIAL_RECONCILIATION_CREATED",
-                data=output,
-                status_code=status.HTTP_201_CREATED,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(
-                e, message="Error al iniciar conciliación financiera."
-            )
+        def _execute():
+            try:
+                recon = FinancialReconciliationService.create_reconciliation(
+                    serializer.to_dto(),
+                    user=request.user,
+                    company_id=company_id,
+                )
+                output = FinancialReconciliationListSerializer(recon).data
+                return self.success_response(
+                    message="Proceso de conciliación iniciado.",
+                    code="FINANCIAL_RECONCILIATION_CREATED",
+                    data=output,
+                    status_code=status.HTTP_201_CREATED,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(
+                    e, message="Error al iniciar conciliación financiera."
+                )
+
+        return self.run_idempotent(request, "finance.reconciliation.create", _execute)
 
     @finance_reconciliation_close_schema
     @action(detail=True, methods=["post"], url_path="close")
     def close(self, request, pk=None):
         recon = self.get_object()
-        try:
-            closed_recon = FinancialReconciliationService.close_reconciliation(
-                reconciliation_id=recon.pk,
-                user=request.user,
-                company_id=self.get_company_id(request),
-            )
-            output = FinancialReconciliationListSerializer(closed_recon).data
-            return self.success_response(
-                message="Conciliación aprobada y cerrada satisfactoriamente.",
-                code="FINANCIAL_RECONCILIATION_CLOSED",
-                data=output,
-                status_code=status.HTTP_200_OK,
-            )
-        except ValidationError as e:
-            return self.handle_validation_error(
-                e, message="Error al cerrar la conciliación."
-            )
+
+        def _execute():
+            try:
+                closed_recon = FinancialReconciliationService.close_reconciliation(
+                    reconciliation_id=recon.pk,
+                    user=request.user,
+                    company_id=self.get_company_id(request),
+                )
+                output = FinancialReconciliationListSerializer(closed_recon).data
+                return self.success_response(
+                    message="Conciliación aprobada y cerrada satisfactoriamente.",
+                    code="FINANCIAL_RECONCILIATION_CLOSED",
+                    data=output,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as e:
+                return self.handle_validation_error(
+                    e, message="Error al cerrar la conciliación."
+                )
+
+        return self.run_idempotent(
+            request, f"finance.reconciliation.close.{recon.pk}", _execute
+        )

@@ -363,10 +363,12 @@ def resolve_authorized_company_id(
     candidate_cid = header_cid or preattached_cid
 
     if candidate_cid is not None:
-        if header_cid is not None and preattached_cid is not None and header_cid != preattached_cid:
-            raise PermissionDenied(
-                "Conflicto de contexto empresarial en la petición."
-            )
+        if (
+            header_cid is not None
+            and preattached_cid is not None
+            and header_cid != preattached_cid
+        ):
+            raise PermissionDenied("Conflicto de contexto empresarial en la petición.")
         if query_cid is not None and query_cid != candidate_cid:
             raise PermissionDenied(
                 "No está permitido manipular el parámetro company_id para acceder a otra empresa."
@@ -487,7 +489,9 @@ def get_user_active_company_ids(user) -> list[int]:
     )
 
 
-def ensure_belongs_to_company(instance, company_id: Optional[int], *, label: str = "Registro") -> None:
+def ensure_belongs_to_company(
+    instance, company_id: Optional[int], *, label: str = "Registro"
+) -> None:
     """
     Valida que una instancia relacionada pertenezca al mismo tenant antes de asociarla.
     Previene referencias cruzadas entre empresas en servicios y serializers.
@@ -501,9 +505,13 @@ def ensure_belongs_to_company(instance, company_id: Optional[int], *, label: str
     elif inst_cid is None and hasattr(instance, "account"):
         inst_cid = extract_company_id(getattr(instance.account, "company_id", None))
     elif inst_cid is None and hasattr(instance, "cash_register"):
-        inst_cid = extract_company_id(getattr(instance.cash_register, "company_id", None))
+        inst_cid = extract_company_id(
+            getattr(instance.cash_register, "company_id", None)
+        )
     elif inst_cid is None and hasattr(instance, "cash_session"):
-        inst_cid = extract_company_id(getattr(instance.cash_session, "company_id", None))
+        inst_cid = extract_company_id(
+            getattr(instance.cash_session, "company_id", None)
+        )
 
     if inst_cid is not None and cid is not None and inst_cid != cid:
         raise DjangoValidationError(

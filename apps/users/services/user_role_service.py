@@ -40,11 +40,14 @@ class UserRoleService(BaseService[UserRole]):
                 raise ValidationError(
                     {"role": "El rol no pertenece a la empresa activa."}
                 )
-            if target_user and not target_user.memberships.filter(
-                company_id=company_id,
-                is_active=True,
-                status="ACTIVE",
-            ).exists():
+            if (
+                target_user
+                and not target_user.memberships.filter(
+                    company_id=company_id,
+                    is_active=True,
+                    status="ACTIVE",
+                ).exists()
+            ):
                 raise ValidationError(
                     {"user": "El usuario no pertenece a la empresa activa."}
                 )
