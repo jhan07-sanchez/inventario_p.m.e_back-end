@@ -14,6 +14,8 @@ from apps.core.docs.error_schemas import (
 from apps.purchases.serializers.purchase_serializer import (
     PurchaseCreateSerializer,
     PurchaseListSerializer,
+    PurchasePayableListSerializer,
+    PurchasePaymentReverseSerializer,
     PurchasePaySerializer,
     PurchaseRetrieveSerializer,
     PurchaseUpdateSerializer,
@@ -496,4 +498,103 @@ purchase_payments_schema = extend_schema(
         ),
         401: OpenApiResponse(response=ApiErrorResponseSerializer),
     },
+)
+
+purchase_payment_reverse_schema = extend_schema(
+    tags=["Purchases"],
+    summary="Reversar pago a proveedor",
+    description=(
+        "Reversa de forma transaccional y auditable un pago o abono registrado "
+        "a una compra sin eliminar registros ni alterar sesiones de caja cerradas."
+    ),
+    request=PurchasePaymentReverseSerializer,
+    responses={
+        200: OpenApiResponse(
+            response=build_api_response_schema(name="PurchasePaymentReverseResponse"),
+            description="Pago reversado correctamente.",
+        ),
+        400: OpenApiResponse(response=ValidationErrorResponseSerializer),
+        401: OpenApiResponse(response=ApiErrorResponseSerializer),
+        403: OpenApiResponse(response=ApiErrorResponseSerializer),
+        404: OpenApiResponse(response=ApiErrorResponseSerializer),
+    },
+)
+
+purchase_payables_schema = extend_schema(
+    tags=["Purchases"],
+    summary="Listar cuentas por pagar (CxP)",
+    description=(
+        "Lista las compras confirmadas, recibidas o completadas con saldo pendiente "
+        "(o historial según filtro financiero), incluyendo mora y resumen consolidado."
+    ),
+    parameters=[
+        *pagination_parameters,
+        OpenApiParameter("supplier_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter(
+            "financial_status",
+            OpenApiTypes.STR,
+            OpenApiParameter.QUERY,
+            required=False,
+            description="UNPAID, PARTIAL, OVERDUE, PAID o ALL",
+        ),
+        OpenApiParameter("pending_only", OpenApiTypes.BOOL, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("overdue", OpenApiTypes.BOOL, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("date_from", OpenApiTypes.DATE, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("date_to", OpenApiTypes.DATE, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("search", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("ordering", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+    ],
+    responses={
+        200: OpenApiResponse(
+            response=build_api_response_schema(
+                name="PurchasePayablesListApiResponse",
+                data_serializer=PurchasePayableListSerializer,
+                is_list=True,
+            ),
+            description="Cuentas por pagar obtenidas correctamente.",
+        ),
+        401: OpenApiResponse(response=ApiErrorResponseSerializer),
+        403: OpenApiResponse(response=ApiErrorResponseSerializer),
+    },
+)
+
+purchase_payables_summary_schema = extend_schema(
+    tags=["Purchases"],
+    summary="Resumen de cuentas por pagar (CxP)",
+    description=(
+        "Retorna indicadores consolidados de cuentas por pagar: total pendiente, "
+        "total vencido, próximo a vencer, proveedores con saldo y distribución por antigüedad."
+    ),
+    parameters=[
+        OpenApiParameter("supplier_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("date_from", OpenApiTypes.DATE, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("date_to", OpenApiTypes.DATE, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("search", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+    ],
+    responses={200: OpenApiTypes.OBJECT},
+)
+
+purchase_payables_aging_schema = extend_schema(
+    tags=["Purchases"],
+    summary="Aging (Envejecimiento) de Cuentas por Pagar (CxP)",
+    description=(
+        "Calcula la distribución de cuentas por pagar en buckets (0-30, 31-60, 61-90, +90 días) "
+        "a una fecha de corte usando fechas reales de vencimiento."
+    ),
+    parameters=[
+        OpenApiParameter("supplier_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("cutoff_date", OpenApiTypes.DATE, OpenApiParameter.QUERY, required=False),
+    ],
+    responses={200: OpenApiTypes.OBJECT},
+)
+
+purchase_partial_return_schema = extend_schema(
+    tags=["Purchases"],
+    summary="Devolución parcial de compra a proveedor",
+    description=(
+        "Procesa la devolución parcial de mercancía recibida al proveedor. "
+        "Emite Nota Crédito interna vinculada a la Factura de Compra, registra salida "
+        "en inventario (Kardex) y reduce el saldo pendiente de Cuentas por Pagar."
+    ),
+    responses={200: OpenApiTypes.OBJECT},
 )

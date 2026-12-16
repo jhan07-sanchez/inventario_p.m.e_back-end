@@ -358,6 +358,18 @@ class InvoiceService(BaseService[Invoice]):
                 "Solo las facturas emitidas pueden ser anuladas."
             )
 
+        if invoice.document_type in (
+            Invoice.DocumentType.CREDIT_NOTE,
+            Invoice.DocumentType.DEBIT_NOTE,
+        ) and (
+            getattr(invoice, "affects_inventory", False)
+            or (getattr(invoice, "refunded_amount", Decimal("0.00")) or Decimal("0.00"))
+            > Decimal("0.00")
+        ):
+            raise InvalidInvoiceTransitionException(
+                "No se puede anular directamente una nota de ajuste con impacto en inventario o reembolso en tesorería."
+            )
+
         sale = (
             Sale.objects.filter(pk=invoice.sale_id).first() if invoice.sale_id else None
         )

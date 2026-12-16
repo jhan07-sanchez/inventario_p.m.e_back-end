@@ -129,5 +129,11 @@ class FinanceCacheService:
             logger.info(
                 f"[FINANCE CACHE] Caché de dashboard invalidada exitosamente para empresa: {company_id or 'global'} (Nueva versión: {current_ver + 1})"
             )
+            if company_id is not None:
+                from apps.core.services.sidebar_counters_service import (
+                    SidebarCountersService,
+                )
+
+                SidebarCountersService.invalidate_company(company_id)
         except Exception as e:
             logger.warning(f"[FINANCE CACHE] Error al invalidar caché: {e}")

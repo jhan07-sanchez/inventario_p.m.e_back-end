@@ -391,7 +391,17 @@ class SaleService(BaseService[Sale]):
         Cada detalle genera un movimiento EXIT.
         """
 
+        pending_due_date = getattr(sale, "_pending_due_date", None)
+        cash_session_id = getattr(sale, "_cash_session_id", None)
+        financial_account_id = getattr(sale, "_financial_account_id", None)
+
         sale = Sale.objects.select_for_update().get(pk=sale.pk)
+        if pending_due_date is not None:
+            sale._pending_due_date = pending_due_date
+        if cash_session_id is not None:
+            sale._cash_session_id = cash_session_id
+        if financial_account_id is not None:
+            sale._financial_account_id = financial_account_id
         if sale.status != Sale.SaleStatus.PENDING:
             raise InvalidSaleTransitionException(
                 "Solo las ventas Pendientes pueden ser completadas."
@@ -1320,4 +1330,110 @@ class SaleService(BaseService[Sale]):
             "cash_reversals_count": cash_reversals_count,
             "treasury_reversals_count": treasury_reversals_count,
             "closed_session_preserved": closed_session_skipped,
+        }
+
+    @staticmethod
+    @transaction.atomic
+    def partial_return(
+        sale_id: int,
+        *,
+        items: list[dict],
+        reason: str,
+        refund: bool = False,
+        refund_method: str | None = None,
+        cash_session_id: int | None = None,
+        financial_account_id: int | None = None,
+        user=None,
+        company_id: int | None = None,
+    ) -> dict:
+        """
+        Ejecuta una devolución parcial de productos sobre una venta completada:
+        - Bloquea la venta y su documento origen bajo SELECT FOR UPDATE.
+        - Valida que las cantidades devueltas no superen las disponibles.
+        - Emite automáticamente la Nota Crédito correspondiente.
+        - Reingresa unidades al inventario (registrando Kardex).
+        - Ajusta cartera o ejecuta reembolso en caja/tesorería si aplica.
+        """
+        from apps.core.exceptions.custom_exceptions import SaleNotFoundException
+        from apps.invoices.dto.note_dto import CreditNoteCreateDTO
+        from apps.invoices.models import Invoice
+        from apps.invoices.services.adjustment_note_helper import (
+            build_partial_return_items,
+        )
+        from apps.invoices.services.credit_note_service import CreditNoteService
+        from apps.sales.selectors.sale_selector import SaleSelector
+
+        qs = Sale.objects.select_for_update().filter(pk=sale_id, is_active=True)
+        if company_id is not None:
+            qs = qs.filter(company_id=company_id)
+        try:
+            sale = qs.get()
+        except Sale.DoesNotExist as exc:
+            raise SaleNotFoundException() from exc
+
+        if sale.status != Sale.SaleStatus.COMPLETED:
+            raise InvalidSaleTransitionException(
+                "Solo se permiten devoluciones parciales sobre ventas completadas."
+            )
+
+        origin_invoice = (
+            Invoice.objects.select_for_update(of=("self",))
+            .filter(
+                sale=sale,
+                document_type__in=[
+                    Invoice.DocumentType.SALE_INVOICE,
+                    Invoice.DocumentType.POS_TICKET,
+                ],
+                status=Invoice.Status.ISSUED,
+                is_active=True,
+            )
+            .order_by("id")
+            .first()
+        )
+        if origin_invoice is None:
+            raise ValidationError(
+                "La venta no posee un documento emitido (Factura o Ticket POS) para respaldar la Nota Crédito de devolución."
+            )
+
+        note_items, concept = build_partial_return_items(
+            origin_invoice=origin_invoice,
+            requested_items=items,
+        )
+
+        result = CreditNoteService.create_and_issue(
+            CreditNoteCreateDTO(
+                origin_invoice_id=origin_invoice.pk,
+                reason=reason,
+                note_concept=concept,
+                affects_inventory=True,
+                refund=refund,
+                refund_method=refund_method,
+                cash_session_id=cash_session_id,
+                financial_account_id=financial_account_id,
+                items=note_items,
+                company_id=sale.company_id,
+            ),
+            user=user,
+        )
+
+        SaleSelector.attach_payment_totals([sale])
+        pay_info = getattr(sale, "_cached_payment_info", {})
+
+        return {
+            "sale_id": sale.id_sale,
+            "sale_number": sale.sale_number,
+            "origin_invoice_id": origin_invoice.pk,
+            "origin_invoice_number": origin_invoice.invoice_number,
+            "credit_note": result["credit_note"],
+            "inventory_movements": result["inventory_movements"],
+            "refund_summary": result["refund_summary"],
+            "sale_financial_summary": {
+                "original_total": str(sale.total),
+                "credit_notes_total": str(pay_info.get("credit_notes_total", "0.00")),
+                "debit_notes_total": str(pay_info.get("debit_notes_total", "0.00")),
+                "effective_total": str(pay_info.get("effective_total", sale.total)),
+                "total_paid": str(pay_info.get("total_paid", "0.00")),
+                "pending_balance": str(pay_info.get("pending_balance", "0.00")),
+                "financial_status": pay_info.get("financial_status", ""),
+            },
         }

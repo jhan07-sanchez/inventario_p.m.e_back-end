@@ -26,6 +26,8 @@ class InvoiceTemplate(TenantModel):
         PURCHASE_INVOICE = "PURCHASE_INVOICE", "Factura de Compra"
         SALE_INVOICE = "SALE_INVOICE", "Factura de Venta"
         POS_TICKET = "POS_TICKET", "Ticket POS"
+        CREDIT_NOTE = "CREDIT_NOTE", "Nota Crédito"
+        DEBIT_NOTE = "DEBIT_NOTE", "Nota Débito"
 
     name = models.CharField(
         max_length=150,

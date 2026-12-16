@@ -94,6 +94,12 @@ class DashboardMetricsService:
                 django_cache.delete(f"{key}_company_{clean_cid}")
             else:
                 django_cache.delete(key)
+        if clean_cid is not None:
+            from apps.core.services.sidebar_counters_service import (
+                SidebarCountersService,
+            )
+
+            SidebarCountersService.invalidate_company(clean_cid)
 
     @staticmethod
     def invalidate_inventory_cache(company_id: int | None = None) -> None:
@@ -109,6 +115,12 @@ class DashboardMetricsService:
                 django_cache.delete(f"{key}_company_{clean_cid}")
             else:
                 django_cache.delete(key)
+        if clean_cid is not None:
+            from apps.core.services.sidebar_counters_service import (
+                SidebarCountersService,
+            )
+
+            SidebarCountersService.invalidate_company(clean_cid)
 
     @staticmethod
     def invalidate_purchases_cache(company_id: int | None = None) -> None:
@@ -123,6 +135,12 @@ class DashboardMetricsService:
                 django_cache.delete(f"{key}_company_{clean_cid}")
             else:
                 django_cache.delete(key)
+        if clean_cid is not None:
+            from apps.core.services.sidebar_counters_service import (
+                SidebarCountersService,
+            )
+
+            SidebarCountersService.invalidate_company(clean_cid)
 
     @staticmethod
     def invalidate_all_cache(company_id: int | None = None) -> None:

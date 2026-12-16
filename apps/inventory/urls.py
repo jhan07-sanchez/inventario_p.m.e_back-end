@@ -19,5 +19,15 @@ router.register(
 )
 
 urlpatterns = [
+    path(
+        "inventory/movements/",
+        InventoryMovementViewSet.as_view({"get": "list"}),
+        name="inventory-kardex-list",
+    ),
+    path(
+        "inventory/movements/<int:pk>/",
+        InventoryMovementViewSet.as_view({"get": "retrieve"}),
+        name="inventory-kardex-detail",
+    ),
     path("", include(router.urls)),
 ]

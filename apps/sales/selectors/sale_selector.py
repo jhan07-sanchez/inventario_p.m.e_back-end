@@ -2,14 +2,27 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from django.db.models import DecimalField, F, Prefetch, Q, QuerySet, Sum, Value
-from django.db.models.functions import Coalesce
+from django.db.models import (
+    DecimalField,
+    F,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Sum,
+    Value,
+)
+from django.db.models.functions import Coalesce, Greatest
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 from apps.core.enums import PaymentMethod, PaymentStatus
 from apps.core.selectors.base_selector import BaseSelector
 from apps.invoices.models import Invoice
+from apps.invoices.selectors.invoice_adjustment_selector import (
+    InvoiceAdjustmentSelector,
+)
 from apps.sales.models import Sale, SaleDetail
 
 
@@ -174,6 +187,7 @@ class SaleSelector(BaseSelector[Sale]):
         sale_ids = [s.id_sale for s in sale_list if s]
         paid_map: dict[int, Decimal] = {}
         refunded_sale_ids: set[int] = set()
+        adj_map: dict[int, dict[str, Decimal]] = {}
 
         if sale_ids:
             agg = (
@@ -193,11 +207,20 @@ class SaleSelector(BaseSelector[Sale]):
                     is_active=True,
                 ).values_list("sale_id", flat=True)
             )
+            adj_map = InvoiceAdjustmentSelector.get_sale_adjustment_map(sale_ids)
 
         today = timezone.localdate()
         for sale in sale_list:
-            total_paid = paid_map.get(sale.id_sale, Decimal("0.00"))
-            diff = (sale.total or Decimal("0.00")) - total_paid
+            raw_paid = paid_map.get(sale.id_sale, Decimal("0.00"))
+            adj = adj_map.get(sale.id_sale, {})
+            nc_total = adj.get("credit_notes_total", Decimal("0.00"))
+            nd_total = adj.get("debit_notes_total", Decimal("0.00"))
+            refunded_notes = adj.get("refunded_notes_total", Decimal("0.00"))
+
+            orig_total = sale.total or Decimal("0.00")
+            effective_total = max(Decimal("0.00"), orig_total - nc_total + nd_total)
+            total_paid = max(Decimal("0.00"), raw_paid - refunded_notes)
+            diff = effective_total - total_paid
             pending_balance = (
                 Decimal("0.00")
                 if sale.status == Sale.SaleStatus.CANCELLED
@@ -210,6 +233,7 @@ class SaleSelector(BaseSelector[Sale]):
                 inv.due_date
                 for inv in invoices
                 if getattr(inv, "due_date", None) is not None
+                and getattr(inv, "status", "") != Invoice.Status.CANCELLED
             ]
             due_date = min(due_dates) if due_dates else None
             is_overdue = bool(
@@ -224,8 +248,8 @@ class SaleSelector(BaseSelector[Sale]):
                     "REFUNDED" if sale.id_sale in refunded_sale_ids else "CANCELLED"
                 )
             elif pending_balance <= Decimal("0.00") and (
-                sale.total or Decimal("0.00")
-            ) > Decimal("0.00"):
+                effective_total > Decimal("0.00") or nc_total > Decimal("0.00")
+            ):
                 fin_status = "PAID"
             elif total_paid > Decimal("0.00"):
                 fin_status = "PARTIAL"
@@ -237,6 +261,9 @@ class SaleSelector(BaseSelector[Sale]):
             sale._cached_payment_info = {
                 "total_paid": total_paid,
                 "pending_balance": pending_balance,
+                "credit_notes_total": nc_total,
+                "debit_notes_total": nd_total,
+                "effective_total": effective_total,
                 "due_date": str(due_date) if due_date else None,
                 "is_overdue": is_overdue,
                 "financial_status": fin_status,
@@ -340,25 +367,105 @@ class SaleSelector(BaseSelector[Sale]):
         Retorna el queryset de cartera (ventas a crédito o con saldo pendiente),
         incluyendo tanto facturas SALE_INVOICE como tickets POS_TICKET.
         """
+        from apps.cash.models.payment import Payment
+
+        paid_subquery = (
+            Payment.objects.filter(
+                sale_id=OuterRef("pk"),
+                status=PaymentStatus.COMPLETED,
+                is_active=True,
+            )
+            .values("sale_id")
+            .annotate(s=Sum("amount"))
+            .values("s")[:1]
+        )
+        nc_subquery = (
+            Invoice.objects.filter(
+                sale_id=OuterRef("pk"),
+                document_type=Invoice.DocumentType.CREDIT_NOTE,
+                status=Invoice.Status.ISSUED,
+                is_active=True,
+            )
+            .values("sale_id")
+            .annotate(s=Sum("total"))
+            .values("s")[:1]
+        )
+        nd_subquery = (
+            Invoice.objects.filter(
+                sale_id=OuterRef("pk"),
+                document_type=Invoice.DocumentType.DEBIT_NOTE,
+                status=Invoice.Status.ISSUED,
+                is_active=True,
+            )
+            .values("sale_id")
+            .annotate(s=Sum("total"))
+            .values("s")[:1]
+        )
+        refund_subquery = (
+            Invoice.objects.filter(
+                sale_id=OuterRef("pk"),
+                document_type=Invoice.DocumentType.CREDIT_NOTE,
+                status=Invoice.Status.ISSUED,
+                is_active=True,
+            )
+            .values("sale_id")
+            .annotate(s=Sum("refunded_amount"))
+            .values("s")[:1]
+        )
+
         qs = (
             SaleSelector()
             .get_queryset(company_id=company_id)
             .filter(status=Sale.SaleStatus.COMPLETED, is_active=True)
             .annotate(
-                paid_amount=Coalesce(
-                    Sum(
-                        "payments__amount",
-                        filter=Q(
-                            payments__status=PaymentStatus.COMPLETED,
-                            payments__is_active=True,
-                        ),
+                raw_paid=Coalesce(
+                    Subquery(
+                        paid_subquery,
+                        output_field=DecimalField(max_digits=14, decimal_places=2),
                     ),
                     Value(Decimal("0.00")),
                     output_field=DecimalField(max_digits=14, decimal_places=2),
-                )
+                ),
+                nc_total=Coalesce(
+                    Subquery(
+                        nc_subquery,
+                        output_field=DecimalField(max_digits=14, decimal_places=2),
+                    ),
+                    Value(Decimal("0.00")),
+                    output_field=DecimalField(max_digits=14, decimal_places=2),
+                ),
+                nd_total=Coalesce(
+                    Subquery(
+                        nd_subquery,
+                        output_field=DecimalField(max_digits=14, decimal_places=2),
+                    ),
+                    Value(Decimal("0.00")),
+                    output_field=DecimalField(max_digits=14, decimal_places=2),
+                ),
+                refunded_notes=Coalesce(
+                    Subquery(
+                        refund_subquery,
+                        output_field=DecimalField(max_digits=14, decimal_places=2),
+                    ),
+                    Value(Decimal("0.00")),
+                    output_field=DecimalField(max_digits=14, decimal_places=2),
+                ),
+            )
+            .annotate(
+                effective_total=Greatest(
+                    Value(Decimal("0.00")),
+                    F("total") - F("nc_total") + F("nd_total"),
+                    output_field=DecimalField(max_digits=14, decimal_places=2),
+                ),
+                paid_amount=Greatest(
+                    Value(Decimal("0.00")),
+                    F("raw_paid") - F("refunded_notes"),
+                    output_field=DecimalField(max_digits=14, decimal_places=2),
+                ),
             )
             .filter(
-                Q(payment_method=PaymentMethod.CREDIT) | Q(paid_amount__lt=F("total"))
+                Q(payment_method=PaymentMethod.CREDIT)
+                | Q(paid_amount__lt=F("effective_total"))
             )
         )
 
@@ -380,13 +487,13 @@ class SaleSelector(BaseSelector[Sale]):
         today = timezone.localdate()
         if overdue is True:
             qs = qs.filter(
-                paid_amount__lt=F("total"),
+                paid_amount__lt=F("effective_total"),
                 invoices__is_active=True,
                 invoices__due_date__lt=today,
             )
         elif overdue is False:
             qs = qs.exclude(
-                paid_amount__lt=F("total"),
+                paid_amount__lt=F("effective_total"),
                 invoices__is_active=True,
                 invoices__due_date__lt=today,
             )
@@ -394,16 +501,20 @@ class SaleSelector(BaseSelector[Sale]):
         if financial_status:
             f_stat = financial_status.strip().upper()
             if f_stat == "PAID":
-                qs = qs.filter(paid_amount__gte=F("total"))
+                qs = qs.filter(paid_amount__gte=F("effective_total"))
             elif f_stat == "PARTIAL":
                 qs = qs.filter(
-                    paid_amount__gt=Decimal("0.00"), paid_amount__lt=F("total")
+                    paid_amount__gt=Decimal("0.00"),
+                    paid_amount__lt=F("effective_total"),
                 )
             elif f_stat == "PENDING":
-                qs = qs.filter(paid_amount=Decimal("0.00"), paid_amount__lt=F("total"))
+                qs = qs.filter(
+                    paid_amount=Decimal("0.00"),
+                    paid_amount__lt=F("effective_total"),
+                )
             elif f_stat == "OVERDUE":
                 qs = qs.filter(
-                    paid_amount__lt=F("total"),
+                    paid_amount__lt=F("effective_total"),
                     invoices__is_active=True,
                     invoices__due_date__lt=today,
                 )
@@ -442,3 +553,71 @@ class SaleSelector(BaseSelector[Sale]):
             "overdue_count": overdue_count,
             "customers_with_debt": len(customer_ids),
         }
+
+    @staticmethod
+    def get_receivables_aging(
+        *,
+        company_id: int | None,
+        customer_id: int | None = None,
+        cutoff_date: date | None = None,
+    ) -> dict:
+        """
+        Calcula el envejecimiento (aging) de cartera de cuentas por cobrar por buckets
+        (0-30, 31-60, 61-90, +90 días) con base en fechas reales de vencimiento.
+        """
+        from apps.finance.selectors.aging_selector import (
+            AgingDocumentItem,
+            FinancialAgingSelector,
+        )
+
+        if company_id is None:
+            return FinancialAgingSelector.compute_aging([], cutoff_date=cutoff_date)
+
+        qs = SaleSelector.get_receivables_queryset(
+            company_id=company_id,
+            customer_id=customer_id,
+        )
+        rows = list(qs)
+        SaleSelector.attach_payment_totals(rows)
+
+        items: list[AgingDocumentItem] = []
+        for sale in rows:
+            info = getattr(sale, "_cached_payment_info", {})
+            pending = info.get("pending_balance", Decimal("0.00"))
+            if pending <= Decimal("0.00"):
+                continue
+
+            due_str = info.get("due_date")
+            due_dt = date.fromisoformat(due_str) if due_str else None
+            issue_dt = (
+                timezone.localtime(sale.sale_date).date()
+                if sale.sale_date
+                else timezone.localtime(sale.created_at).date()
+            )
+            cust = sale.customer
+            cust_name = (
+                (
+                    getattr(cust, "business_name", None)
+                    or f"{getattr(cust, 'first_name', '') or ''} {getattr(cust, 'last_name', '') or ''}".strip()
+                    or getattr(cust, "document_number", None)
+                )
+                if cust
+                else "Consumidor Final"
+            )
+            items.append(
+                AgingDocumentItem(
+                    document_id=sale.id_sale,
+                    document_number=sale.sale_number,
+                    partner_id=sale.customer_id,
+                    partner_name=cust_name,
+                    issue_date=issue_dt,
+                    due_date=due_dt,
+                    pending_amount=pending,
+                )
+            )
+
+        return FinancialAgingSelector.compute_aging(
+            items,
+            cutoff_date=cutoff_date,
+            partner_label="Consumidor Final",
+        )

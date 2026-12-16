@@ -7,6 +7,8 @@ from apps.core.docs.error_schemas import (
     ValidationErrorResponseSerializer,
 )
 from apps.invoices.serializers import (
+    CreditNoteCreateSerializer,
+    DebitNoteCreateSerializer,
     InvoiceCreateSerializer,  # Asegúrate de importar el de creación si lo usas en request
     InvoiceListSerializer,
     InvoiceRetrieveSerializer,
@@ -68,6 +70,13 @@ pagination_parameters = [
         type=OpenApiTypes.INT,
         location=OpenApiParameter.QUERY,
         description="Filtrar por identificador de la venta asociada.",
+        required=False,
+    ),
+    OpenApiParameter(
+        name="origin_invoice",
+        type=OpenApiTypes.INT,
+        location=OpenApiParameter.QUERY,
+        description="Filtrar Notas Crédito / Débito por documento de origen.",
         required=False,
     ),
 ]
@@ -406,4 +415,59 @@ invoice_restore_schema = extend_schema(
         403: OpenApiResponse(response=ApiErrorResponseSerializer),
         404: OpenApiResponse(response=ApiErrorResponseSerializer),
     },
+)
+
+invoice_credit_note_schema = extend_schema(
+    tags=["Invoices"],
+    summary="Emitir Nota Crédito",
+    description=(
+        "Emite una Nota Crédito interna vinculada a una factura/ticket emitido. "
+        "Valida cantidades disponibles, aislamiento multiempresa, reingreso opcional "
+        "a inventario y ajuste o reembolso financiero idempotente."
+    ),
+    request=CreditNoteCreateSerializer,
+    responses={
+        201: OpenApiResponse(
+            response=build_api_response_schema(
+                name="CreditNoteCreateResponse",
+                data_serializer=InvoiceRetrieveSerializer,
+            ),
+            description="Nota Crédito emitida correctamente.",
+        ),
+        400: OpenApiResponse(response=ValidationErrorResponseSerializer),
+        401: OpenApiResponse(response=ApiErrorResponseSerializer),
+        403: OpenApiResponse(response=ApiErrorResponseSerializer),
+    },
+)
+
+invoice_debit_note_schema = extend_schema(
+    tags=["Invoices"],
+    summary="Emitir Nota Débito",
+    description=(
+        "Emite una Nota Débito interna vinculada a una factura/ticket emitido "
+        "incrementando formalmente el valor de la obligación."
+    ),
+    request=DebitNoteCreateSerializer,
+    responses={
+        201: OpenApiResponse(
+            response=build_api_response_schema(
+                name="DebitNoteCreateResponse",
+                data_serializer=InvoiceRetrieveSerializer,
+            ),
+            description="Nota Débito emitida correctamente.",
+        ),
+        400: OpenApiResponse(response=ValidationErrorResponseSerializer),
+        401: OpenApiResponse(response=ApiErrorResponseSerializer),
+        403: OpenApiResponse(response=ApiErrorResponseSerializer),
+    },
+)
+
+invoice_adjustment_summary_schema = extend_schema(
+    tags=["Invoices"],
+    summary="Resumen de ajustes y cantidades devolvibles",
+    description=(
+        "Retorna el detalle de Notas Crédito, Notas Débito, saldo efectivo "
+        "y cantidades disponibles para devolución por producto sobre una factura."
+    ),
+    responses={200: OpenApiTypes.OBJECT},
 )

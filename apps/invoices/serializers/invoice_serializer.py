@@ -4,10 +4,16 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
+from apps.core.enums import PaymentMethod
 from apps.invoices.dto.invoice_dto import (
     InvoiceCreateDTO,
     InvoiceItemCreateDTO,
     InvoiceUpdateDTO,
+)
+from apps.invoices.dto.note_dto import (
+    CreditNoteCreateDTO,
+    DebitNoteCreateDTO,
+    NoteItemInputDTO,
 )
 from apps.invoices.models import Invoice, InvoiceItem
 from apps.invoices.serializers.invoice_template_serializer import (
@@ -16,8 +22,8 @@ from apps.invoices.serializers.invoice_template_serializer import (
 
 
 class InvoiceItemSerializer(serializers.ModelSerializer):
-    product_name = serializers.CharField(source="product.name", read_only=True)
-    product_code = serializers.CharField(source="product.code", read_only=True)
+    product_name = serializers.SerializerMethodField()
+    product_code = serializers.SerializerMethodField()
 
     class Meta:
         model = InvoiceItem
@@ -26,6 +32,7 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
             "product",
             "product_name",
             "product_code",
+            "description",
             "quantity",
             "unit_price",
             "discount",
@@ -33,11 +40,24 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
             "subtotal",
         )
 
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_product_name(self, obj):
+        if getattr(obj, "product", None):
+            return obj.product.name
+        return getattr(obj, "description", "") or "Concepto"
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_product_code(self, obj):
+        if getattr(obj, "product", None):
+            return obj.product.code
+        return ""
+
 
 class InvoiceListSerializer(serializers.ModelSerializer):
     template_name = serializers.CharField(source="template.name", read_only=True)
     sale_number = serializers.SerializerMethodField()
     sale_status = serializers.SerializerMethodField()
+    origin_invoice_number = serializers.SerializerMethodField()
     customer_name = serializers.SerializerMethodField()
     total_paid = serializers.SerializerMethodField()
     pending_balance = serializers.SerializerMethodField()
@@ -56,10 +76,17 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             "template_name",
             "purchase",
             "sale",
+            "origin_invoice",
+            "origin_invoice_number",
+            "note_concept",
+            "adjustment_reason",
+            "affects_inventory",
+            "refunded_amount",
             "sale_number",
             "sale_status",
             "customer_name",
             "subtotal",
+            "tax",
             "total",
             "total_paid",
             "pending_balance",
@@ -72,6 +99,27 @@ class InvoiceListSerializer(serializers.ModelSerializer):
     def get_sale_number(self, obj):
         sale = getattr(obj, "sale", None)
         return sale.sale_number if sale else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_origin_invoice_number(self, obj):
+        orig = getattr(obj, "origin_invoice", None)
+        return orig.invoice_number if orig else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_note_concept_label(self, obj):
+        return obj.get_note_concept_display() if getattr(obj, "note_concept", "") else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_fiscal_compliance_notice(self, obj):
+        if obj.document_type in (
+            Invoice.DocumentType.CREDIT_NOTE,
+            Invoice.DocumentType.DEBIT_NOTE,
+        ):
+            return (
+                "Documento interno comercial/financiero. No equivale a validación "
+                "electrónica DIAN (requiere XML UBL 2.1, firma digital y CUDE)."
+            )
+        return ""
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_sale_status(self, obj):
@@ -136,6 +184,9 @@ class InvoiceRetrieveSerializer(serializers.ModelSerializer):
     amount_received = serializers.SerializerMethodField()
     change_amount = serializers.SerializerMethodField()
     sale_number = serializers.SerializerMethodField()
+    origin_invoice_number = serializers.SerializerMethodField()
+    note_concept_label = serializers.SerializerMethodField()
+    fiscal_compliance_notice = serializers.SerializerMethodField()
 
     class Meta:
         model = Invoice
@@ -149,6 +200,14 @@ class InvoiceRetrieveSerializer(serializers.ModelSerializer):
             "template",
             "purchase",
             "sale",
+            "origin_invoice",
+            "origin_invoice_number",
+            "note_concept",
+            "note_concept_label",
+            "adjustment_reason",
+            "affects_inventory",
+            "refunded_amount",
+            "fiscal_compliance_notice",
             "subtotal",
             "discount",
             "tax",
@@ -276,6 +335,27 @@ class InvoiceRetrieveSerializer(serializers.ModelSerializer):
     def get_sale_number(self, obj):
         sale = getattr(obj, "sale", None)
         return sale.sale_number if sale else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_origin_invoice_number(self, obj):
+        orig = getattr(obj, "origin_invoice", None)
+        return orig.invoice_number if orig else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_note_concept_label(self, obj):
+        return obj.get_note_concept_display() if getattr(obj, "note_concept", "") else ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_fiscal_compliance_notice(self, obj):
+        if obj.document_type in (
+            Invoice.DocumentType.CREDIT_NOTE,
+            Invoice.DocumentType.DEBIT_NOTE,
+        ):
+            return (
+                "Documento interno comercial/financiero. No equivale a validación "
+                "electrónica DIAN (requiere XML UBL 2.1, firma digital y CUDE)."
+            )
+        return ""
 
     def _get_payment_info(self, obj):
         if not hasattr(obj, "_cached_payment_info"):
@@ -422,4 +502,162 @@ class InvoiceUpdateSerializer(serializers.Serializer):
             issue_date=validated_data.get("issue_date"),
             due_date=validated_data.get("due_date"),
             notes=validated_data.get("notes"),
+        )
+
+
+class NoteItemCreateSerializer(serializers.Serializer):
+    product_id = serializers.IntegerField(required=False, allow_null=True, default=None)
+    description = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, default=""
+    )
+    quantity = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=True, min_value=Decimal("0.01")
+    )
+    unit_price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=True, min_value=Decimal("0.00")
+    )
+    discount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        default=Decimal("0.00"),
+        min_value=Decimal("0.00"),
+    )
+    tax = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        default=Decimal("0.00"),
+        min_value=Decimal("0.00"),
+    )
+
+
+class CreditNoteCreateSerializer(serializers.Serializer):
+    origin_invoice_id = serializers.IntegerField(required=False, allow_null=True)
+    reason = serializers.CharField(max_length=255, required=True, allow_blank=False)
+    note_concept = serializers.ChoiceField(
+        choices=Invoice.NoteConcept.choices,
+        required=False,
+        default=Invoice.NoteConcept.VALUE_DISCOUNT,
+    )
+    affects_inventory = serializers.BooleanField(required=False, default=False)
+    refund = serializers.BooleanField(required=False, default=False)
+    refund_method = serializers.ChoiceField(
+        choices=PaymentMethod.choices,
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    cash_session_id = serializers.IntegerField(
+        required=False, allow_null=True, default=None
+    )
+    financial_account_id = serializers.IntegerField(
+        required=False, allow_null=True, default=None
+    )
+    issue_date = serializers.DateField(required=False, allow_null=True, default=None)
+    notes = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, default=""
+    )
+    template_id = serializers.IntegerField(
+        required=False, allow_null=True, default=None
+    )
+    items = NoteItemCreateSerializer(many=True, required=True, allow_empty=False)
+
+    def to_dto(
+        self,
+        *,
+        company_id: int | None = None,
+        origin_invoice_id: int | None = None,
+    ) -> CreditNoteCreateDTO:
+        data = self.validated_data
+        resolved_origin = (
+            origin_invoice_id
+            if origin_invoice_id is not None
+            else data.get("origin_invoice_id")
+        )
+        if not resolved_origin:
+            raise serializers.ValidationError(
+                {"origin_invoice_id": "Debe indicar el documento de origen."}
+            )
+        items_dto = [
+            NoteItemInputDTO(
+                product_id=item.get("product_id"),
+                description=(item.get("description") or "").strip(),
+                quantity=item["quantity"],
+                unit_price=item["unit_price"],
+                discount=item.get("discount", Decimal("0.00")),
+                tax=item.get("tax", Decimal("0.00")),
+            )
+            for item in data["items"]
+        ]
+        return CreditNoteCreateDTO(
+            origin_invoice_id=int(resolved_origin),
+            reason=data["reason"],
+            note_concept=data.get("note_concept", Invoice.NoteConcept.VALUE_DISCOUNT),
+            affects_inventory=bool(data.get("affects_inventory", False)),
+            refund=bool(data.get("refund", False)),
+            refund_method=data.get("refund_method"),
+            cash_session_id=data.get("cash_session_id"),
+            financial_account_id=data.get("financial_account_id"),
+            issue_date=data.get("issue_date"),
+            notes=data.get("notes"),
+            template_id=data.get("template_id"),
+            items=items_dto,
+            company_id=company_id,
+        )
+
+
+class DebitNoteCreateSerializer(serializers.Serializer):
+    origin_invoice_id = serializers.IntegerField(required=False, allow_null=True)
+    reason = serializers.CharField(max_length=255, required=True, allow_blank=False)
+    note_concept = serializers.ChoiceField(
+        choices=Invoice.NoteConcept.choices,
+        required=False,
+        default=Invoice.NoteConcept.DEBIT_CHARGE,
+    )
+    issue_date = serializers.DateField(required=False, allow_null=True, default=None)
+    notes = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, default=""
+    )
+    template_id = serializers.IntegerField(
+        required=False, allow_null=True, default=None
+    )
+    items = NoteItemCreateSerializer(many=True, required=True, allow_empty=False)
+
+    def to_dto(
+        self,
+        *,
+        company_id: int | None = None,
+        origin_invoice_id: int | None = None,
+    ) -> DebitNoteCreateDTO:
+        data = self.validated_data
+        resolved_origin = (
+            origin_invoice_id
+            if origin_invoice_id is not None
+            else data.get("origin_invoice_id")
+        )
+        if not resolved_origin:
+            raise serializers.ValidationError(
+                {"origin_invoice_id": "Debe indicar el documento de origen."}
+            )
+        items_dto = [
+            NoteItemInputDTO(
+                product_id=item.get("product_id"),
+                description=(item.get("description") or "").strip(),
+                quantity=item["quantity"],
+                unit_price=item["unit_price"],
+                discount=item.get("discount", Decimal("0.00")),
+                tax=item.get("tax", Decimal("0.00")),
+            )
+            for item in data["items"]
+        ]
+        return DebitNoteCreateDTO(
+            origin_invoice_id=int(resolved_origin),
+            reason=data["reason"],
+            note_concept=data.get("note_concept", Invoice.NoteConcept.DEBIT_CHARGE),
+            issue_date=data.get("issue_date"),
+            notes=data.get("notes"),
+            template_id=data.get("template_id"),
+            items=items_dto,
+            company_id=company_id,
         )

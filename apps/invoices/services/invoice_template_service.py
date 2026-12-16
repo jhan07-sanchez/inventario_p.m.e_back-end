@@ -46,6 +46,10 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
         "customer_address",
         "customer_phone",
         "sale_number",
+        "origin_invoice_number",
+        "adjustment_reason",
+        "note_concept_label",
+        "dian_notice",
         "payment_method",
         "notes",
         "subtotal",
@@ -164,6 +168,10 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
                     {"token": "{{document_number}}", "label": "Número de documento"},
                     {"token": "{{document_date}}", "label": "Fecha de emisión"},
                     {"token": "{{sale_number}}", "label": "Número de venta"},
+                    {"token": "{{origin_invoice_number}}", "label": "Factura de origen (NC/ND)"},
+                    {"token": "{{note_concept_label}}", "label": "Concepto de ajuste (NC/ND)"},
+                    {"token": "{{adjustment_reason}}", "label": "Motivo del ajuste (NC/ND)"},
+                    {"token": "{{dian_notice}}", "label": "Aviso fiscal / DIAN"},
                     {"token": "{{payment_method}}", "label": "Método de pago"},
                     {"token": "{{customer_name}}", "label": "Nombre del cliente"},
                     {
@@ -259,10 +267,83 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
                     "</div>"
                 ),
             }
+        if document_type in (
+            InvoiceTemplate.DocumentType.CREDIT_NOTE,
+            InvoiceTemplate.DocumentType.DEBIT_NOTE,
+        ):
+            is_credit = document_type == InvoiceTemplate.DocumentType.CREDIT_NOTE
+            note_title = "NOTA CRÉDITO" if is_credit else "NOTA DÉBITO"
+            accent_color = "#dc2626" if is_credit else "#d97706"
+            return {
+                "document_type": document_type,
+                "name": f"Plantilla Formal {note_title.title()}",
+                "header_content": (
+                    '<div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #1e293b;padding-bottom:10px;margin-bottom:12px;">'
+                    '<div style="text-align:left;">'
+                    "{{company_logo}}"
+                    '<div style="font-size:18px;font-weight:bold;color:#0f172a;">{{company_name}}</div>'
+                    '<div style="font-size:12px;color:#475569;">{{company_tax_id}}</div>'
+                    '<div style="font-size:12px;color:#475569;">{{company_address}} · {{company_city}}</div>'
+                    '<div style="font-size:12px;color:#475569;">Tel: {{company_phone}} · {{company_email}}</div>'
+                    "</div>"
+                    '<div style="text-align:right;">'
+                    f'<div style="font-size:15px;font-weight:bold;color:{accent_color};">{note_title}</div>'
+                    '<div style="font-size:16px;font-weight:bold;color:#0f172a;">N° {{document_number}}</div>'
+                    '<div style="font-size:12px;color:#475569;">Fecha: {{document_date}}</div>'
+                    '<div style="font-size:12px;color:#0f172a;"><strong>Doc. Origen:</strong> {{origin_invoice_number}}</div>'
+                    "</div>"
+                    "</div>"
+                    '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 12px;margin-bottom:12px;text-align:left;font-size:12px;">'
+                    "<strong>Tercero:</strong> {{customer_name}} &nbsp;|&nbsp; "
+                    "<strong>Doc:</strong> {{customer_document}} &nbsp;|&nbsp; "
+                    "<strong>Tel:</strong> {{customer_phone}}<br>"
+                    "<strong>Concepto:</strong> {{note_concept_label}} &nbsp;|&nbsp; "
+                    "<strong>Motivo:</strong> {{adjustment_reason}}"
+                    "</div>"
+                ),
+                "body_content": (
+                    '<table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px;">'
+                    '<thead><tr style="background:#1e293b;color:#ffffff;">'
+                    '<th style="text-align:left;padding:6px 8px;">Descripción / Concepto</th>'
+                    '<th style="text-align:center;padding:6px 8px;">Cant.</th>'
+                    '<th style="text-align:right;padding:6px 8px;">V. Unitario</th>'
+                    '<th style="text-align:right;padding:6px 8px;">Subtotal</th>'
+                    "</tr></thead><tbody>"
+                    "{{#items}}"
+                    '<tr style="border-bottom:1px solid #e2e8f0;">'
+                    '<td style="text-align:left;padding:6px 8px;">{{item_name}}</td>'
+                    '<td style="text-align:center;padding:6px 8px;">{{item_quantity}}</td>'
+                    '<td style="text-align:right;padding:6px 8px;">{{item_price}}</td>'
+                    '<td style="text-align:right;padding:6px 8px;">{{item_subtotal}}</td>'
+                    "</tr>"
+                    "{{/items}}"
+                    "</tbody></table>"
+                    '<div style="display:flex;justify-content:flex-end;">'
+                    '<table style="width:260px;font-size:12px;border-collapse:collapse;">'
+                    '<tr><td style="padding:3px 6px;color:#475569;">Subtotal:</td><td style="text-align:right;padding:3px 6px;">{{subtotal}}</td></tr>'
+                    '<tr><td style="padding:3px 6px;color:#475569;">Descuento:</td><td style="text-align:right;padding:3px 6px;">{{discount}}</td></tr>'
+                    '<tr><td style="padding:3px 6px;color:#475569;">{{tax_name}} ({{tax_rate_percent}}):</td><td style="text-align:right;padding:3px 6px;">{{tax}}</td></tr>'
+                    '<tr style="border-top:2px solid #0f172a;font-weight:bold;font-size:14px;"><td style="padding:5px 6px;">Total Ajuste:</td><td style="text-align:right;padding:5px 6px;">{{total}}</td></tr>'
+                    "</table></div>"
+                ),
+                "footer_content": (
+                    '<div style="margin-top:14px;padding-top:8px;border-top:1px solid #cbd5e1;font-size:11px;color:#475569;text-align:left;">'
+                    "<div><strong>Observaciones:</strong> {{notes}}</div>"
+                    '<div style="margin-top:4px;color:#64748b;">{{dian_notice}}</div>'
+                    '<div style="margin-top:6px;text-align:center;font-weight:bold;color:#0f172a;">{{invoice_footer}}</div>'
+                    "</div>"
+                ),
+            }
+
         doc_title = (
             "FACTURA DE COMPRA"
             if document_type == InvoiceTemplate.DocumentType.PURCHASE_INVOICE
             else "FACTURA DE VENTA"
+        )
+        third_party_label = (
+            "Proveedor"
+            if document_type == InvoiceTemplate.DocumentType.PURCHASE_INVOICE
+            else "Cliente / Tercero"
         )
         return {
             "document_type": document_type,
@@ -284,7 +365,7 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
                 "</div>"
                 "</div>"
                 '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 12px;margin-bottom:12px;text-align:left;font-size:12px;">'
-                "<strong>Cliente / Tercero:</strong> {{customer_name}} &nbsp;|&nbsp; "
+                f"<strong>{third_party_label}:</strong> {{{{customer_name}}}} &nbsp;|&nbsp; "
                 "<strong>Doc:</strong> {{customer_document}} &nbsp;|&nbsp; "
                 "<strong>Tel:</strong> {{customer_phone}}<br>"
                 "<strong>Dirección:</strong> {{customer_address}}"
@@ -473,6 +554,23 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
                 str(doc_data.get("customer_phone", "300 555 0199"))
             ),
             "sale_number": html.escape(str(doc_data.get("sale_number", "VTA-000001"))),
+            "origin_invoice_number": html.escape(
+                str(doc_data.get("origin_invoice_number", "FAC-000001"))
+            ),
+            "adjustment_reason": html.escape(
+                str(doc_data.get("adjustment_reason", "Ajuste comercial autorizado"))
+            ),
+            "note_concept_label": html.escape(
+                str(doc_data.get("note_concept_label", "Ajuste documental"))
+            ),
+            "dian_notice": html.escape(
+                str(
+                    doc_data.get(
+                        "dian_notice",
+                        "Documento de ajuste interno comercial. No equivale a nota electrónica validada por la DIAN sin transmisión XML/CUDE.",
+                    )
+                )
+            ),
             "payment_method": html.escape(
                 str(doc_data.get("payment_method", "Efectivo"))
             ),
@@ -522,7 +620,9 @@ class InvoiceTemplateService(BaseService[InvoiceTemplate]):
                     p_name = html.escape(
                         str(
                             item.get("product_name")
-                            or item.get("item_name", "Producto")
+                            or item.get("item_name")
+                            or item.get("description")
+                            or "Concepto / Producto"
                         )
                     )
                     qty = html.escape(

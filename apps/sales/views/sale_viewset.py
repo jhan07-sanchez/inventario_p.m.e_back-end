@@ -1,3 +1,5 @@
+from datetime import date
+
 from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -17,10 +19,12 @@ from apps.sales.docs.sale_docs import (
     sale_delete_schema,
     sale_detail_schema,
     sale_list_schema,
+    sale_partial_return_schema,
     sale_partial_update_schema,
     sale_pay_schema,
     sale_payment_reverse_schema,
     sale_payments_schema,
+    sale_receivables_aging_schema,
     sale_receivables_schema,
     sale_restore_schema,
     sale_update_schema,
@@ -28,6 +32,7 @@ from apps.sales.docs.sale_docs import (
 from apps.sales.models import Sale
 from apps.sales.selectors.sale_selector import SaleSelector
 from apps.sales.serializers.sale_serializer import (
+    PartialReturnSerializer,
     SaleCancelSerializer,
     SaleCreateSerializer,
     SaleListSerializer,
@@ -133,6 +138,18 @@ class SaleViewSet(BaseViewSet):
             "receivables": (
                 IsAuthenticatedAndActive,
                 (HasPermission("sales.view") | HasPermission("finance.view")),
+            ),
+            "receivables_aging": (
+                IsAuthenticatedAndActive,
+                (HasPermission("sales.view") | HasPermission("finance.view")),
+            ),
+            "partial_return": (
+                IsAuthenticatedAndActive,
+                (
+                    HasPermission("sales.update")
+                    | HasPermission("sales.cancel")
+                    | HasPermission("invoices.create")
+                ),
             ),
         }
 
@@ -647,6 +664,56 @@ class SaleViewSet(BaseViewSet):
             status_code=status.HTTP_200_OK,
         )
 
+    @sale_receivables_aging_schema
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="receivables/aging",
+        url_name="receivables-aging",
+    )
+    def receivables_aging(self, request):
+        """
+        Retorna el envejecimiento (aging) de cartera de cuentas por cobrar
+        en buckets (0-30, 31-60, 61-90, +90 días) con base en fechas reales.
+        """
+        company_id = self.get_company_id(request)
+        if company_id is None:
+            return self.error_response(
+                message="Se requiere una empresa activa para consultar el aging de cartera.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        raw_cust_id = request.query_params.get("customer_id")
+        try:
+            customer_id = int(raw_cust_id) if raw_cust_id else None
+        except (TypeError, ValueError):
+            customer_id = -1
+
+        raw_cutoff = request.query_params.get("cutoff_date")
+        cutoff_date = None
+        if raw_cutoff and str(raw_cutoff).strip():
+            try:
+                cutoff_date = date.fromisoformat(str(raw_cutoff).strip())
+            except ValueError:
+                return self.error_response(
+                    message="La fecha de corte (cutoff_date) debe tener formato YYYY-MM-DD.",
+                    code="INVALID_DATE",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+        aging = SaleSelector.get_receivables_aging(
+            company_id=company_id,
+            customer_id=customer_id,
+            cutoff_date=cutoff_date,
+        )
+        return self.success_response(
+            message="Aging de cartera obtenido correctamente.",
+            code="RECEIVABLES_AGING_FETCHED",
+            data=aging,
+            status_code=status.HTTP_200_OK,
+        )
+
     @quick_sale_schema
     @action(
         detail=False,
@@ -699,4 +766,68 @@ class SaleViewSet(BaseViewSet):
             "sales.quick_sale",
             _execute,
             required=True,
+        )
+
+    @sale_partial_return_schema
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="partial-return",
+        url_name="partial-return",
+    )
+    def partial_return(self, request, pk=None):
+        """
+        Procesa devolución parcial de productos de la venta {id} generando Nota Crédito,
+        reingreso de inventario y ajuste financiero/reembolso idempotente.
+        """
+        sale = self.get_object()
+
+        def _execute():
+            from apps.invoices.serializers.invoice_serializer import (
+                InvoiceRetrieveSerializer,
+            )
+
+            serializer = PartialReturnSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            data = serializer.validated_data
+
+            try:
+                result = SaleService.partial_return(
+                    sale.id_sale,
+                    items=data["items"],
+                    reason=data["reason"],
+                    refund=bool(data.get("refund", False)),
+                    refund_method=data.get("refund_method"),
+                    cash_session_id=data.get("cash_session_id"),
+                    financial_account_id=data.get("financial_account_id"),
+                    user=request.user,
+                    company_id=self.get_company_id(request),
+                )
+                return self.success_response(
+                    message="Devolución parcial procesada correctamente.",
+                    code="SALE_PARTIAL_RETURN_PROCESSED",
+                    data={
+                        "sale_id": result["sale_id"],
+                        "sale_number": result["sale_number"],
+                        "origin_invoice_id": result["origin_invoice_id"],
+                        "origin_invoice_number": result["origin_invoice_number"],
+                        "credit_note": InvoiceRetrieveSerializer(
+                            result["credit_note"], context={"request": request}
+                        ).data,
+                        "inventory_movements": result["inventory_movements"],
+                        "refund_summary": result["refund_summary"],
+                        "sale_financial_summary": result["sale_financial_summary"],
+                    },
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible procesar la devolución parcial.",
+                )
+
+        return self.run_idempotent(
+            request,
+            f"sales.partial_return.{sale.id_sale}",
+            _execute,
         )

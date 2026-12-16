@@ -8,8 +8,11 @@ from apps.core.helpers.boolean_parser import parse_bool
 from apps.core.security import HasPermission
 from apps.core.views.base_viewset import BaseViewSet
 from apps.invoices.docs.invoice_docs import (
+    invoice_adjustment_summary_schema,
     invoice_cancel_schema,
     invoice_create_schema,
+    invoice_credit_note_schema,
+    invoice_debit_note_schema,
     invoice_delete_schema,
     invoice_issue_schema,
     invoice_list_schema,
@@ -19,13 +22,20 @@ from apps.invoices.docs.invoice_docs import (
     invoice_retrieve_schema,
 )
 from apps.invoices.models import Invoice
+from apps.invoices.selectors.invoice_adjustment_selector import (
+    InvoiceAdjustmentSelector,
+)
 from apps.invoices.selectors.invoice_selector import InvoiceSelector
 from apps.invoices.serializers.invoice_serializer import (
+    CreditNoteCreateSerializer,
+    DebitNoteCreateSerializer,
     InvoiceCreateSerializer,
     InvoiceListSerializer,
     InvoiceRetrieveSerializer,
     InvoiceUpdateSerializer,
 )
+from apps.invoices.services.credit_note_service import CreditNoteService
+from apps.invoices.services.debit_note_service import DebitNoteService
 from apps.invoices.services.invoice_service import InvoiceService
 from apps.users.permissions import IsAuthenticatedAndActive
 
@@ -83,6 +93,26 @@ class InvoiceViewSet(BaseViewSet):
                 IsAuthenticatedAndActive,
                 HasPermission("invoices.update"),
             ),
+            "create_credit_note": (
+                IsAuthenticatedAndActive,
+                HasPermission("invoices.create"),
+            ),
+            "create_credit_note_for_invoice": (
+                IsAuthenticatedAndActive,
+                HasPermission("invoices.create"),
+            ),
+            "create_debit_note": (
+                IsAuthenticatedAndActive,
+                HasPermission("invoices.create"),
+            ),
+            "create_debit_note_for_invoice": (
+                IsAuthenticatedAndActive,
+                HasPermission("invoices.create"),
+            ),
+            "adjustment_summary": (
+                IsAuthenticatedAndActive,
+                HasPermission("invoices.view"),
+            ),
         }
 
         classes = permission_map.get(
@@ -106,6 +136,8 @@ class InvoiceViewSet(BaseViewSet):
         sale = self.request.query_params.get("sale") or self.request.query_params.get(
             "sale_id"
         )
+        origin_invoice = self.request.query_params.get("origin_invoice")
+        origin_scope = self.request.query_params.get("origin_scope")
         invoice_number = self.request.query_params.get("invoice_number")
         issue_date = self.request.query_params.get("issue_date")
         customer = self.request.query_params.get("customer")
@@ -119,6 +151,8 @@ class InvoiceViewSet(BaseViewSet):
             is_active=is_active,
             purchase=purchase,
             sale=sale,
+            origin_invoice=origin_invoice,
+            origin_scope=origin_scope,
             invoice_number=invoice_number,
             issue_date=issue_date,
             customer=customer,
@@ -407,3 +441,129 @@ class InvoiceViewSet(BaseViewSet):
                 )
 
         return self.run_idempotent(request, f"invoices.cancel.{invoice.pk}", _execute)
+
+    def _execute_adjustment_note(
+        self,
+        request,
+        *,
+        serializer_cls,
+        service_cls,
+        note_key: str,
+        success_code: str,
+        success_message: str,
+        error_message: str,
+        idempotency_scope: str,
+        origin_invoice_id: int | None = None,
+    ):
+        def _execute():
+            company_id = self.get_company_id(request)
+            if company_id is None and not getattr(request.user, "is_superuser", False):
+                return self.error_response(
+                    message="Se requiere una empresa activa para emitir notas de ajuste.",
+                    code="COMPANY_REQUIRED",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+
+            serializer = serializer_cls(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            dto = serializer.to_dto(
+                company_id=company_id,
+                origin_invoice_id=origin_invoice_id,
+            )
+
+            try:
+                result = service_cls.create_and_issue(dto, user=request.user)
+                note_invoice = result[note_key]
+                payload = InvoiceRetrieveSerializer(
+                    note_invoice, context={"request": request}
+                ).data
+                return self.success_response(
+                    message=success_message,
+                    code=success_code,
+                    data=payload,
+                    status_code=status.HTTP_201_CREATED,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message=error_message,
+                )
+
+        return self.run_idempotent(request, idempotency_scope, _execute)
+
+    @invoice_credit_note_schema
+    @action(detail=False, methods=["post"], url_path="credit-notes")
+    def create_credit_note(self, request):
+        """Emite una Nota Crédito referenciando `origin_invoice_id`."""
+        return self._execute_adjustment_note(
+            request,
+            serializer_cls=CreditNoteCreateSerializer,
+            service_cls=CreditNoteService,
+            note_key="credit_note",
+            success_code="CREDIT_NOTE_ISSUED",
+            success_message="Nota Crédito emitida correctamente.",
+            error_message="No fue posible emitir la Nota Crédito.",
+            idempotency_scope="invoices.credit_note.create",
+        )
+
+    @invoice_credit_note_schema
+    @action(detail=True, methods=["post"], url_path="credit-note")
+    def create_credit_note_for_invoice(self, request, pk=None):
+        """Emite una Nota Crédito directamente sobre la factura {id}."""
+        invoice = self.get_object()
+        return self._execute_adjustment_note(
+            request,
+            serializer_cls=CreditNoteCreateSerializer,
+            service_cls=CreditNoteService,
+            note_key="credit_note",
+            success_code="CREDIT_NOTE_ISSUED",
+            success_message="Nota Crédito emitida correctamente.",
+            error_message="No fue posible emitir la Nota Crédito.",
+            idempotency_scope=f"invoices.{invoice.pk}.credit_note",
+            origin_invoice_id=invoice.pk,
+        )
+
+    @invoice_debit_note_schema
+    @action(detail=False, methods=["post"], url_path="debit-notes")
+    def create_debit_note(self, request):
+        """Emite una Nota Débito referenciando `origin_invoice_id`."""
+        return self._execute_adjustment_note(
+            request,
+            serializer_cls=DebitNoteCreateSerializer,
+            service_cls=DebitNoteService,
+            note_key="debit_note",
+            success_code="DEBIT_NOTE_ISSUED",
+            success_message="Nota Débito emitida correctamente.",
+            error_message="No fue posible emitir la Nota Débito.",
+            idempotency_scope="invoices.debit_note.create",
+        )
+
+    @invoice_debit_note_schema
+    @action(detail=True, methods=["post"], url_path="debit-note")
+    def create_debit_note_for_invoice(self, request, pk=None):
+        """Emite una Nota Débito directamente sobre la factura {id}."""
+        invoice = self.get_object()
+        return self._execute_adjustment_note(
+            request,
+            serializer_cls=DebitNoteCreateSerializer,
+            service_cls=DebitNoteService,
+            note_key="debit_note",
+            success_code="DEBIT_NOTE_ISSUED",
+            success_message="Nota Débito emitida correctamente.",
+            error_message="No fue posible emitir la Nota Débito.",
+            idempotency_scope=f"invoices.{invoice.pk}.debit_note",
+            origin_invoice_id=invoice.pk,
+        )
+
+    @invoice_adjustment_summary_schema
+    @action(detail=True, methods=["get"], url_path="adjustment-summary")
+    def adjustment_summary(self, request, pk=None):
+        """Retorna el historial de NC/ND y cantidades disponibles para devolución."""
+        invoice = self.get_object()
+        summary = InvoiceAdjustmentSelector.get_invoice_adjustment_summary(invoice)
+        return self.success_response(
+            message="Resumen de ajustes del documento obtenido correctamente.",
+            code="INVOICE_ADJUSTMENT_SUMMARY_FETCHED",
+            data=summary,
+            status_code=status.HTTP_200_OK,
+        )

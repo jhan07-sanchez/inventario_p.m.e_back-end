@@ -166,39 +166,28 @@ class FinanceDashboardSelector:
                 if inv.due_date is not None and inv.due_date < today:
                     overdue_receivables += inv_total
 
-        # 4. Cuentas por Pagar (Compras confirmadas o recibidas con saldo pendiente a proveedores)
-        pending_purchases = Purchase.objects.filter(
-            status__in=[Purchase.Status.PENDING, Purchase.Status.RECEIVED],
-            is_active=True,
+        # 4. Cuentas por Pagar (Compras confirmadas, recibidas o completadas con saldo pendiente)
+        from apps.purchases.selectors.purchase_payable_selector import (
+            PurchasePayableSelector,
         )
+
         if company_id is not None:
-            pending_purchases = pending_purchases.filter(company_id=company_id)
+            total_payables = PurchasePayableSelector.get_total_pending_payables(
+                company_id=company_id
+            )
+        else:
+            from apps.purchases.selectors.purchase_selector import PurchaseSelector
 
-        total_payables = Decimal("0.00")
-        pur_list = list(pending_purchases)
-        if pur_list:
-            import re
-            from collections import defaultdict
-
-            purchase_ref_re = re.compile(r"^COMPRA #(\d+)(?:\D|$)")
-            payments_by_pur = defaultdict(Decimal)
-            pur_ids = {p.id_purchase for p in pur_list}
-            relevant_payments = Payment.objects.filter(
-                reference__startswith="COMPRA #",
-                status=Payment.PaymentStatus.COMPLETED,
+            pending_purchases = Purchase.objects.filter(
+                status__in=PurchasePayableSelector.PAYABLE_ELIGIBLE_STATUSES,
                 is_active=True,
-            ).values("reference", "amount")
-            for p in relevant_payments:
-                ref = p.get("reference") or ""
-                m = purchase_ref_re.match(ref)
-                if m:
-                    pid = int(m.group(1))
-                    if pid in pur_ids:
-                        payments_by_pur[pid] += p["amount"]
-
+            )
+            pur_list = list(pending_purchases)
+            PurchaseSelector.attach_payment_totals(pur_list)
+            total_payables = Decimal("0.00")
             for pur in pur_list:
-                paid = payments_by_pur.get(pur.id_purchase, Decimal("0.00"))
-                balance = pur.total - paid
+                paid = getattr(pur, "_cached_paid", Decimal("0.00")) or Decimal("0.00")
+                balance = (pur.total or Decimal("0.00")) - paid
                 if balance > Decimal("0.00"):
                     total_payables += balance
 

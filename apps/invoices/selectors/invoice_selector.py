@@ -31,6 +31,8 @@ class InvoiceSelector(BaseSelector[Invoice]):
                 "purchase__supplier",
                 "sale",
                 "sale__customer",
+                "origin_invoice",
+                "created_by",
             )
             .prefetch_related("items", "items__product")
             .order_by("-created_at")
@@ -139,16 +141,59 @@ class InvoiceSelector(BaseSelector[Invoice]):
                                 pur_payments[pid] += p["amount"]
 
         # 3. Asignar _cached_payment_info
-        for inv in inv_list:
-            paid = Decimal("0.00")
-            if inv.purchase_id:
-                paid = pur_payments.get(inv.purchase_id, Decimal("0.00"))
-            elif inv.sale_id:
-                paid = sale_payments.get(inv.sale_id, Decimal("0.00"))
+        from apps.invoices.selectors.invoice_adjustment_selector import (
+            InvoiceAdjustmentSelector,
+        )
 
-            diff = inv.total - paid
+        sale_adj = InvoiceAdjustmentSelector.get_sale_adjustment_map(list(sale_ids))
+        pur_adj = InvoiceAdjustmentSelector.get_purchase_adjustment_map(list(pur_ids))
+
+        for inv in inv_list:
+            if inv.document_type in (
+                Invoice.DocumentType.CREDIT_NOTE,
+                Invoice.DocumentType.DEBIT_NOTE,
+            ):
+                inv._cached_payment_info = {
+                    "total_paid": inv.refunded_amount or Decimal("0.00"),
+                    "pending_balance": Decimal("0.00"),
+                    "payment_status": "ADJUSTMENT",
+                }
+                continue
+
+            paid = Decimal("0.00")
+            effective_total = inv.total
+            if inv.purchase_id:
+                adj = pur_adj.get(inv.purchase_id, {})
+                paid = max(
+                    Decimal("0.00"),
+                    pur_payments.get(inv.purchase_id, Decimal("0.00"))
+                    - adj.get("refunded_notes_total", Decimal("0.00")),
+                )
+                effective_total = max(
+                    Decimal("0.00"),
+                    inv.total
+                    - adj.get("credit_notes_total", Decimal("0.00"))
+                    + adj.get("debit_notes_total", Decimal("0.00")),
+                )
+            elif inv.sale_id:
+                adj = sale_adj.get(inv.sale_id, {})
+                paid = max(
+                    Decimal("0.00"),
+                    sale_payments.get(inv.sale_id, Decimal("0.00"))
+                    - adj.get("refunded_notes_total", Decimal("0.00")),
+                )
+                effective_total = max(
+                    Decimal("0.00"),
+                    inv.total
+                    - adj.get("credit_notes_total", Decimal("0.00"))
+                    + adj.get("debit_notes_total", Decimal("0.00")),
+                )
+
+            diff = effective_total - paid
             pending = diff if diff > Decimal("0.00") else Decimal("0.00")
-            if paid >= inv.total and inv.total > Decimal("0.00"):
+            if pending <= Decimal("0.00") and (
+                effective_total > Decimal("0.00") or paid > Decimal("0.00")
+            ):
                 p_status = "PAID"
             elif paid > Decimal("0.00"):
                 p_status = "PARTIAL"
@@ -210,6 +255,8 @@ class InvoiceSelector(BaseSelector[Invoice]):
         is_active: bool | None = None,
         purchase: int | None = None,
         sale: int | None = None,
+        origin_invoice: int | None = None,
+        origin_scope: str | None = None,
         invoice_number: str | None = None,
         issue_date: str | None = None,
         customer: str | None = None,
@@ -233,6 +280,16 @@ class InvoiceSelector(BaseSelector[Invoice]):
 
         if sale is not None:
             queryset = queryset.filter(sale_id=sale)
+
+        if origin_invoice is not None:
+            queryset = queryset.filter(origin_invoice_id=origin_invoice)
+
+        if origin_scope:
+            scope = origin_scope.strip().lower()
+            if scope == "sale":
+                queryset = queryset.filter(sale__isnull=False)
+            elif scope == "purchase":
+                queryset = queryset.filter(purchase__isnull=False)
 
         if invoice_number:
             queryset = queryset.filter(

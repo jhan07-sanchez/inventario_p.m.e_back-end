@@ -32,6 +32,8 @@ class FinancialMovement(ActiveModel):
         MANUAL = "MANUAL", "Manual"
         SALE = "SALE", "Venta"
         PURCHASE = "PURCHASE", "Pago a Proveedor / Compra"
+        CREDIT_NOTE = "CREDIT_NOTE", "Nota Crédito"
+        DEBIT_NOTE = "DEBIT_NOTE", "Nota Débito"
         TRANSFER = "TRANSFER", "Transferencia Interna"
         ADJUSTMENT = "ADJUSTMENT", "Ajuste de Saldo / Conciliación"
 

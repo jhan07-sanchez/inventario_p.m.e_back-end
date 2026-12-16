@@ -148,6 +148,8 @@ class FinancialMovementService(BaseService[FinancialMovement]):
         if not allow_commercial_origin and original.origin_type in (
             FinancialMovement.OriginType.SALE,
             FinancialMovement.OriginType.PURCHASE,
+            FinancialMovement.OriginType.CREDIT_NOTE,
+            FinancialMovement.OriginType.DEBIT_NOTE,
         ):
             raise InvalidFinancialMovementStateException(
                 "Los movimientos financieros originados en ventas o compras deben reversarse "

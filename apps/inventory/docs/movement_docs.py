@@ -39,6 +39,55 @@ pagination_parameters = [
         ),
         required=False,
     ),
+    OpenApiParameter(
+        name="product_id",
+        type=OpenApiTypes.INT,
+        location=OpenApiParameter.QUERY,
+        description="ID del producto para filtrar su Kardex histórico.",
+        required=False,
+    ),
+    OpenApiParameter(
+        name="inventory_id",
+        type=OpenApiTypes.INT,
+        location=OpenApiParameter.QUERY,
+        description="ID del registro de inventario.",
+        required=False,
+    ),
+    OpenApiParameter(
+        name="movement_type",
+        type=OpenApiTypes.STR,
+        location=OpenApiParameter.QUERY,
+        description="Tipo de movimiento (ENTRY, EXIT, ADJUSTMENT).",
+        required=False,
+    ),
+    OpenApiParameter(
+        name="origin_document",
+        type=OpenApiTypes.STR,
+        location=OpenApiParameter.QUERY,
+        description="Referencia o documento de origen (ej. Compra #, Venta #).",
+        required=False,
+    ),
+    OpenApiParameter(
+        name="date_from",
+        type=OpenApiTypes.DATE,
+        location=OpenApiParameter.QUERY,
+        description="Fecha inicial (YYYY-MM-DD).",
+        required=False,
+    ),
+    OpenApiParameter(
+        name="date_to",
+        type=OpenApiTypes.DATE,
+        location=OpenApiParameter.QUERY,
+        description="Fecha final (YYYY-MM-DD).",
+        required=False,
+    ),
+    OpenApiParameter(
+        name="chronological",
+        type=OpenApiTypes.BOOL,
+        location=OpenApiParameter.QUERY,
+        description="Si es true, ordena cronológicamente ascendente (created_at, id_movement).",
+        required=False,
+    ),
 ]
 
 movement_list_schema = extend_schema(

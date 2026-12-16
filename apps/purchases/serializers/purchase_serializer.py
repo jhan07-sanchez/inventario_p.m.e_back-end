@@ -312,3 +312,141 @@ class PurchasePaySerializer(serializers.Serializer):
             reference=(self.validated_data.get("reference") or "").strip(),
             notes=(self.validated_data.get("notes") or "").strip(),
         )
+
+
+class PurchasePaymentReverseSerializer(serializers.Serializer):
+    """Serializer para reversar de forma auditable un pago o abono a proveedor."""
+
+    reason = serializers.CharField(required=True, min_length=5, max_length=500)
+    cash_session_id = serializers.IntegerField(
+        required=False, allow_null=True, default=None, min_value=1
+    )
+
+    def validate_reason(self, value: str) -> str:
+        clean = (value or "").strip()
+        if len(clean) < 5:
+            raise serializers.ValidationError(
+                "El motivo del reverso debe tener al menos 5 caracteres."
+            )
+        return clean
+
+
+class PurchasePayableListSerializer(serializers.ModelSerializer):
+    """
+    Serializer especializado para el módulo de Cuentas por Pagar (CxP).
+    Expone información documental, saldo pendiente, mora, antigüedad y estado financiero
+    usando datos pre-adjuntados en batch para evitar consultas N+1.
+    """
+
+    purchase_number = serializers.SerializerMethodField()
+    document_number = serializers.SerializerMethodField()
+    supplier_name = serializers.SerializerMethodField()
+    supplier_document = serializers.CharField(
+        source="supplier.document_number", read_only=True, default=""
+    )
+    issue_date = serializers.SerializerMethodField()
+    due_date = serializers.SerializerMethodField()
+    total_paid = serializers.SerializerMethodField()
+    pending_balance = serializers.SerializerMethodField()
+    days_overdue = serializers.SerializerMethodField()
+    age_days = serializers.SerializerMethodField()
+    aging_bucket = serializers.SerializerMethodField()
+    is_overdue = serializers.SerializerMethodField()
+    financial_status = serializers.SerializerMethodField()
+    payment_method = serializers.SerializerMethodField()
+    invoices_summary = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Purchase
+        fields = (
+            "id_purchase",
+            "purchase_number",
+            "document_number",
+            "supplier",
+            "supplier_name",
+            "supplier_document",
+            "status",
+            "issue_date",
+            "due_date",
+            "total",
+            "total_paid",
+            "pending_balance",
+            "days_overdue",
+            "age_days",
+            "aging_bucket",
+            "is_overdue",
+            "financial_status",
+            "payment_method",
+            "invoices_summary",
+            "created_at",
+        )
+
+    @staticmethod
+    def _resolve_info(obj) -> dict:
+        if not hasattr(obj, "_cached_payable_info"):
+            from apps.purchases.selectors.purchase_payable_selector import (
+                PurchasePayableSelector,
+            )
+
+            PurchasePayableSelector.attach_payable_metadata([obj])
+        return obj._cached_payable_info
+
+    def get_purchase_number(self, obj) -> str:
+        return self._resolve_info(obj)["purchase_number"]
+
+    def get_document_number(self, obj) -> str:
+        return self._resolve_info(obj)["document_number"]
+
+    def get_supplier_name(self, obj) -> str:
+        return self._resolve_info(obj)["supplier_name"]
+
+    def get_issue_date(self, obj) -> str | None:
+        d = self._resolve_info(obj)["issue_date"]
+        return str(d) if d else None
+
+    def get_due_date(self, obj) -> str | None:
+        d = self._resolve_info(obj)["due_date"]
+        return str(d) if d else None
+
+    @extend_schema_field(serializers.DecimalField(max_digits=12, decimal_places=2))
+    def get_total_paid(self, obj):
+        return self._resolve_info(obj)["total_paid"]
+
+    @extend_schema_field(serializers.DecimalField(max_digits=12, decimal_places=2))
+    def get_pending_balance(self, obj):
+        return self._resolve_info(obj)["pending_balance"]
+
+    def get_days_overdue(self, obj) -> int:
+        return int(self._resolve_info(obj)["days_overdue"])
+
+    def get_age_days(self, obj) -> int:
+        return int(self._resolve_info(obj)["age_days"])
+
+    def get_aging_bucket(self, obj) -> str:
+        return self._resolve_info(obj)["aging_bucket"]
+
+    def get_is_overdue(self, obj) -> bool:
+        return bool(self._resolve_info(obj)["is_overdue"])
+
+    def get_financial_status(self, obj) -> str:
+        return self._resolve_info(obj)["financial_status"]
+
+    def get_payment_method(self, obj) -> str | None:
+        return self._resolve_info(obj)["payment_method"]
+
+    @extend_schema_field(serializers.ListField(child=serializers.DictField()))
+    def get_invoices_summary(self, obj):
+        invoices = getattr(obj, "prefetched_invoices", None)
+        if invoices is None:
+            invoices = obj.invoices.filter(is_active=True)
+        return [
+            {
+                "id": inv.id,
+                "invoice_number": inv.invoice_number,
+                "status": inv.status,
+                "document_type": inv.document_type,
+                "due_date": str(inv.due_date) if getattr(inv, "due_date", None) else None,
+            }
+            for inv in invoices
+            if getattr(inv, "is_active", True)
+        ]

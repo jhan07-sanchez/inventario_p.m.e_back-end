@@ -495,6 +495,20 @@ sale_receivables_schema = extend_schema(
     responses={200: OpenApiTypes.OBJECT},
 )
 
+sale_receivables_aging_schema = extend_schema(
+    tags=["Sales"],
+    summary="Aging (Envejecimiento) de Cartera (CxC)",
+    description=(
+        "Calcula la distribución de cuentas por cobrar en buckets (0-30, 31-60, 61-90, +90 días) "
+        "a una fecha de corte usando fechas reales de vencimiento."
+    ),
+    parameters=[
+        OpenApiParameter("customer_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("cutoff_date", OpenApiTypes.DATE, OpenApiParameter.QUERY, required=False),
+    ],
+    responses={200: OpenApiTypes.OBJECT},
+)
+
 quick_sale_schema = extend_schema(
     tags=["Sales"],
     summary="Venta Rápida (Flujo POS)",
@@ -586,4 +600,15 @@ quick_sale_schema = extend_schema(
             },
         ),
     ],
+)
+
+sale_partial_return_schema = extend_schema(
+    tags=["Sales"],
+    summary="Devolución parcial de venta",
+    description=(
+        "Procesa la devolución parcial de productos sobre una venta completada. "
+        "Genera Nota Crédito, reingresa stock en inventario (Kardex) y ajusta "
+        "cartera o registra reembolso en caja/tesorería de manera idempotente."
+    ),
+    responses={200: OpenApiTypes.OBJECT},
 )

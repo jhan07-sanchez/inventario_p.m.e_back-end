@@ -18,6 +18,8 @@ class CompanySequence(BaseModel):
         PURCHASE = "PURCHASE", "Compra"
         INVOICE = "INVOICE", "Factura"
         POS_TICKET = "POS_TICKET", "Ticket POS"
+        CREDIT_NOTE = "CREDIT_NOTE", "Nota Crédito"
+        DEBIT_NOTE = "DEBIT_NOTE", "Nota Débito"
 
     id = models.BigAutoField(primary_key=True)
 

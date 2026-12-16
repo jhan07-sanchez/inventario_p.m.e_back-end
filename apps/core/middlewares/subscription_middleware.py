@@ -64,6 +64,7 @@ class SubscriptionMiddleware:
         "/api/v1/health",
         "/api/v1/system",
         "/api/v1/history",
+        "/api/v1/sidebar",
     )
 
     PATH_TO_MODULE = (

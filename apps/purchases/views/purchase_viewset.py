@@ -1,9 +1,12 @@
+from datetime import date
+
 from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
 
+from apps.core.helpers.boolean_parser import parse_bool
 from apps.core.security import HasPermission
 from apps.core.views.base_viewset import BaseViewSet
 from apps.purchases.docs.purchase_docs import (
@@ -14,18 +17,26 @@ from apps.purchases.docs.purchase_docs import (
     purchase_delete_schema,
     purchase_detail_schema,
     purchase_list_schema,
+    purchase_partial_return_schema,
     purchase_partial_update_schema,
     purchase_pay_schema,
+    purchase_payables_aging_schema,
+    purchase_payables_schema,
+    purchase_payables_summary_schema,
+    purchase_payment_reverse_schema,
     purchase_payments_schema,
     purchase_receive_schema,
     purchase_restore_schema,
     purchase_update_schema,
 )
 from apps.purchases.models import Purchase
+from apps.purchases.selectors.purchase_payable_selector import PurchasePayableSelector
 from apps.purchases.selectors.purchase_selector import PurchaseSelector
 from apps.purchases.serializers.purchase_serializer import (
     PurchaseCreateSerializer,
     PurchaseListSerializer,
+    PurchasePayableListSerializer,
+    PurchasePaymentReverseSerializer,
     PurchasePaySerializer,
     PurchaseRetrieveSerializer,
     PurchaseUpdateSerializer,
@@ -109,7 +120,27 @@ class PurchaseViewSet(BaseViewSet):
             ),
             "payments": (
                 IsAuthenticatedAndActive,
-                HasPermission("purchases.view"),
+                HasPermission("purchases.view") | HasPermission("finance.view"),
+            ),
+            "reverse_payment": (
+                IsAuthenticatedAndActive,
+                HasPermission("purchases.update") | HasPermission("finance.update"),
+            ),
+            "payables": (
+                IsAuthenticatedAndActive,
+                HasPermission("purchases.view") | HasPermission("finance.view"),
+            ),
+            "payables_summary": (
+                IsAuthenticatedAndActive,
+                HasPermission("purchases.view") | HasPermission("finance.view"),
+            ),
+            "payables_aging": (
+                IsAuthenticatedAndActive,
+                HasPermission("purchases.view") | HasPermission("finance.view"),
+            ),
+            "partial_return": (
+                IsAuthenticatedAndActive,
+                HasPermission("purchases.update") | HasPermission("invoices.create"),
             ),
         }
 
@@ -151,6 +182,12 @@ class PurchaseViewSet(BaseViewSet):
 
         if self.action == "pay":
             return PurchasePaySerializer
+
+        if self.action == "reverse_payment":
+            return PurchasePaymentReverseSerializer
+
+        if self.action == "payables":
+            return PurchasePayableListSerializer
 
         if self.action in (
             "update",
@@ -594,4 +631,301 @@ class PurchaseViewSet(BaseViewSet):
             code="PURCHASE_PAYMENTS_FETCHED",
             data=summary,
             status_code=status.HTTP_200_OK,
+        )
+
+    @purchase_payment_reverse_schema
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"payments/(?P<payment_id>\d+)/reverse",
+        url_name="reverse-payment",
+    )
+    def reverse_payment(self, request, pk=None, payment_id=None):
+        """
+        Reversa de forma controlada y auditable un pago o abono a proveedor.
+        """
+        purchase = self.get_object()
+
+        def _execute():
+            serializer = PurchasePaymentReverseSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            try:
+                company_id = self.get_company_id(request) or getattr(
+                    purchase, "company_id", None
+                )
+                result = PurchasePaymentService.reverse_purchase_payment(
+                    purchase_id=purchase.pk,
+                    payment_id=int(payment_id),
+                    reason=serializer.validated_data["reason"],
+                    user=request.user,
+                    company_id=company_id,
+                    cash_session_id=serializer.validated_data.get("cash_session_id"),
+                )
+                return self.success_response(
+                    message="Pago a proveedor reversado correctamente.",
+                    code="PURCHASE_PAYMENT_REVERSED",
+                    data=result,
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible reversar el pago de la compra.",
+                )
+
+        return self.run_idempotent(
+            request, f"purchases.reverse_payment.{purchase.pk}.{payment_id}", _execute
+        )
+
+    @staticmethod
+    def _parse_query_date(raw_val: str | None) -> date | None:
+        if not raw_val or not str(raw_val).strip():
+            return None
+        try:
+            return date.fromisoformat(str(raw_val).strip())
+        except ValueError:
+            return None
+
+    @purchase_payables_schema
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="payables",
+        url_name="payables",
+    )
+    def payables(self, request):
+        """
+        Lista las cuentas por pagar de la empresa activa con filtros, paginación y resumen.
+        """
+        company_id = self.get_company_id(request)
+        if company_id is None:
+            return self.error_response(
+                message="Se requiere una empresa activa para consultar cuentas por pagar.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        raw_supp = request.query_params.get("supplier_id")
+        try:
+            supplier_id = int(raw_supp) if raw_supp else None
+        except (TypeError, ValueError):
+            supplier_id = -1
+
+        financial_status = request.query_params.get("financial_status")
+        pending_only = parse_bool(request.query_params.get("pending_only"))
+        overdue = parse_bool(request.query_params.get("overdue"))
+        date_from = self._parse_query_date(
+            request.query_params.get("date_from")
+            or request.query_params.get("start_date")
+        )
+        date_to = self._parse_query_date(
+            request.query_params.get("date_to")
+            or request.query_params.get("end_date")
+        )
+        search = request.query_params.get("search")
+        ordering = request.query_params.get("ordering")
+
+        qs = PurchasePayableSelector.get_payables_queryset(
+            company_id=company_id,
+            supplier_id=supplier_id,
+            financial_status=financial_status,
+            pending_only=pending_only,
+            overdue=overdue,
+            date_from=date_from,
+            date_to=date_to,
+            search=search,
+            ordering=ordering,
+        )
+        qs = self.isolate_queryset(qs)
+
+        summary = PurchasePayableSelector.get_payables_summary(
+            company_id=company_id,
+            supplier_id=supplier_id,
+            date_from=date_from,
+            date_to=date_to,
+            search=search,
+        )
+
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            PurchasePayableSelector.attach_payable_metadata(page)
+            serializer = PurchasePayableListSerializer(page, many=True)
+            paginated = self.get_paginated_response(serializer.data)
+            if isinstance(paginated.data, dict) and isinstance(
+                paginated.data.get("data"), dict
+            ):
+                paginated.data["data"]["summary"] = summary
+            return paginated
+
+        PurchasePayableSelector.attach_payable_metadata(qs)
+        serializer = PurchasePayableListSerializer(qs, many=True)
+        return self.success_response(
+            message="Cuentas por pagar obtenidas correctamente.",
+            code="PAYABLES_FETCHED",
+            data={"results": serializer.data, "summary": summary},
+            status_code=status.HTTP_200_OK,
+        )
+
+    @purchase_payables_summary_schema
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="payables/summary",
+        url_name="payables-summary",
+    )
+    def payables_summary(self, request):
+        """
+        Retorna los indicadores agregados de cuentas por pagar de la empresa activa.
+        """
+        company_id = self.get_company_id(request)
+        if company_id is None:
+            return self.error_response(
+                message="Se requiere una empresa activa para consultar el resumen de cuentas por pagar.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        raw_supp = request.query_params.get("supplier_id")
+        try:
+            supplier_id = int(raw_supp) if raw_supp else None
+        except (TypeError, ValueError):
+            supplier_id = -1
+
+        date_from = self._parse_query_date(
+            request.query_params.get("date_from")
+            or request.query_params.get("start_date")
+        )
+        date_to = self._parse_query_date(
+            request.query_params.get("date_to")
+            or request.query_params.get("end_date")
+        )
+        search = request.query_params.get("search")
+
+        summary = PurchasePayableSelector.get_payables_summary(
+            company_id=company_id,
+            supplier_id=supplier_id,
+            date_from=date_from,
+            date_to=date_to,
+            search=search,
+        )
+        return self.success_response(
+            message="Resumen de cuentas por pagar obtenido correctamente.",
+            code="PAYABLES_SUMMARY_FETCHED",
+            data=summary,
+            status_code=status.HTTP_200_OK,
+        )
+
+    @purchase_payables_aging_schema
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="payables/aging",
+        url_name="payables-aging",
+    )
+    def payables_aging(self, request):
+        """
+        Retorna el envejecimiento (aging) de cuentas por pagar en buckets
+        (0-30, 31-60, 61-90, +90 días) usando fechas reales de vencimiento.
+        """
+        company_id = self.get_company_id(request)
+        if company_id is None:
+            return self.error_response(
+                message="Se requiere una empresa activa para consultar el aging de cuentas por pagar.",
+                code="COMPANY_REQUIRED",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        raw_supp = request.query_params.get("supplier_id")
+        try:
+            supplier_id = int(raw_supp) if raw_supp else None
+        except (TypeError, ValueError):
+            supplier_id = -1
+
+        raw_cutoff = request.query_params.get("cutoff_date")
+        cutoff_date = None
+        if raw_cutoff and str(raw_cutoff).strip():
+            try:
+                cutoff_date = date.fromisoformat(str(raw_cutoff).strip())
+            except ValueError:
+                return self.error_response(
+                    message="La fecha de corte (cutoff_date) debe tener formato YYYY-MM-DD.",
+                    code="INVALID_DATE",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+        aging = PurchasePayableSelector.get_payables_aging(
+            company_id=company_id,
+            supplier_id=supplier_id,
+            cutoff_date=cutoff_date,
+        )
+        return self.success_response(
+            message="Aging de cuentas por pagar obtenido correctamente.",
+            code="PAYABLES_AGING_FETCHED",
+            data=aging,
+            status_code=status.HTTP_200_OK,
+        )
+
+    @purchase_partial_return_schema
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="partial-return",
+        url_name="partial-return",
+    )
+    def partial_return(self, request, pk=None):
+        """
+        Procesa devolución parcial de mercancía al proveedor generando Nota Crédito,
+        salida de inventario y ajuste/reembolso de cuentas por pagar.
+        """
+        purchase = self.get_object()
+
+        def _execute():
+            from apps.invoices.serializers.invoice_serializer import (
+                InvoiceRetrieveSerializer,
+            )
+            from apps.sales.serializers.sale_serializer import PartialReturnSerializer
+
+            serializer = PartialReturnSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            data = serializer.validated_data
+
+            try:
+                result = PurchaseService.partial_return(
+                    purchase.id_purchase,
+                    items=data["items"],
+                    reason=data["reason"],
+                    refund=bool(data.get("refund", False)),
+                    refund_method=data.get("refund_method"),
+                    cash_session_id=data.get("cash_session_id"),
+                    financial_account_id=data.get("financial_account_id"),
+                    user=request.user,
+                    company_id=self.get_company_id(request),
+                )
+                return self.success_response(
+                    message="Devolución parcial de compra procesada correctamente.",
+                    code="PURCHASE_PARTIAL_RETURN_PROCESSED",
+                    data={
+                        "purchase_id": result["purchase_id"],
+                        "origin_invoice_id": result["origin_invoice_id"],
+                        "origin_invoice_number": result["origin_invoice_number"],
+                        "credit_note": InvoiceRetrieveSerializer(
+                            result["credit_note"], context={"request": request}
+                        ).data,
+                        "inventory_movements": result["inventory_movements"],
+                        "refund_summary": result["refund_summary"],
+                        "payable_summary": result["payable_summary"],
+                    },
+                    status_code=status.HTTP_200_OK,
+                )
+            except ValidationError as exception:
+                return self.handle_validation_error(
+                    exception,
+                    message="No fue posible procesar la devolución parcial de compra.",
+                )
+
+        return self.run_idempotent(
+            request,
+            f"purchases.partial_return.{purchase.id_purchase}",
+            _execute,
         )

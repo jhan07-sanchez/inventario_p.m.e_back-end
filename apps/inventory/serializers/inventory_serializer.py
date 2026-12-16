@@ -212,8 +212,13 @@ class InventoryMovementListSerializer(
     serializers.ModelSerializer,
 ):
     """
-    Serializer utilizado para listar movimientos de inventario.
+    Serializer utilizado para listar movimientos de inventario y Kardex.
     """
+
+    product_id = serializers.IntegerField(
+        source="inventory.product_id",
+        read_only=True,
+    )
 
     product_code = serializers.CharField(
         source="inventory.product.code",
@@ -222,6 +227,11 @@ class InventoryMovementListSerializer(
 
     product_name = serializers.CharField(
         source="inventory.product.name",
+        read_only=True,
+    )
+
+    product_unit = serializers.CharField(
+        source="inventory.product.unit",
         read_only=True,
     )
 
@@ -236,20 +246,30 @@ class InventoryMovementListSerializer(
     )
 
     user_name = serializers.SerializerMethodField()
+    signed_quantity = serializers.SerializerMethodField()
+    running_balance = serializers.SerializerMethodField()
+    origin_type = serializers.SerializerMethodField()
+    description = serializers.SerializerMethodField()
 
     class Meta:
         model = InventoryMovement
         fields = [
             "id_movement",
             "inventory",
+            "product_id",
             "product_code",
             "product_name",
+            "product_unit",
             "movement_type",
             "movement_type_display",
             "quantity",
+            "signed_quantity",
             "previous_stock",
             "new_stock",
+            "running_balance",
             "reference",
+            "description",
+            "origin_type",
             "notes",
             "supplier",
             "supplier_name",
@@ -259,70 +279,45 @@ class InventoryMovementListSerializer(
             "updated_at",
         ]
 
+    @staticmethod
+    def _kardex_info(obj) -> dict:
+        if not hasattr(obj, "_cached_kardex_info"):
+            from apps.inventory.selectors.inventory_movement_selector import (
+                InventoryMovementSelector,
+            )
+
+            InventoryMovementSelector.attach_kardex_metadata([obj])
+        return obj._cached_kardex_info
+
     def get_user_name(self, obj) -> str | None:
         if not obj.user:
             return None
         full_name = obj.user.get_full_name()
         return full_name if full_name else obj.user.username
 
+    def get_signed_quantity(self, obj) -> str:
+        return str(self._kardex_info(obj)["signed_quantity"])
+
+    def get_running_balance(self, obj) -> str:
+        return str(self._kardex_info(obj)["running_balance"])
+
+    def get_origin_type(self, obj) -> str:
+        return self._kardex_info(obj)["origin_type"]
+
+    def get_description(self, obj) -> str:
+        return self._kardex_info(obj)["description"]
+
 
 class InventoryMovementDetailSerializer(
-    serializers.ModelSerializer,
+    InventoryMovementListSerializer,
 ):
     """
     Serializer utilizado para consultar el detalle
     de un movimiento de inventario.
     """
 
-    product_code = serializers.CharField(
-        source="inventory.product.code",
-        read_only=True,
-    )
-
-    product_name = serializers.CharField(
-        source="inventory.product.name",
-        read_only=True,
-    )
-
-    movement_type_display = serializers.CharField(
-        source="get_movement_type_display",
-        read_only=True,
-    )
-
-    supplier_name = serializers.CharField(
-        source="supplier.__str__",
-        read_only=True,
-    )
-
-    user_name = serializers.SerializerMethodField()
-
-    class Meta:
-        model = InventoryMovement
-        fields = [
-            "id_movement",
-            "inventory",
-            "product_code",
-            "product_name",
-            "movement_type",
-            "movement_type_display",
-            "quantity",
-            "previous_stock",
-            "new_stock",
-            "reference",
-            "notes",
-            "supplier",
-            "supplier_name",
-            "user",
-            "user_name",
-            "created_at",
-            "updated_at",
-        ]
-
-    def get_user_name(self, obj) -> str | None:
-        if not obj.user:
-            return None
-        full_name = obj.user.get_full_name()
-        return full_name if full_name else obj.user.username
+    class Meta(InventoryMovementListSerializer.Meta):
+        pass
 
 
 class InventoryThresholdUpdateSerializer(serializers.ModelSerializer):

@@ -496,3 +496,107 @@ class PurchaseService(BaseService[Purchase]):
             company_id=getattr(purchase, "company_id", None)
         )
         return instance
+
+    @staticmethod
+    @transaction.atomic
+    def partial_return(
+        purchase_id: int,
+        *,
+        items: list[dict],
+        reason: str,
+        refund: bool = False,
+        refund_method: str | None = None,
+        cash_session_id: int | None = None,
+        financial_account_id: int | None = None,
+        user=None,
+        company_id: int | None = None,
+    ) -> dict:
+        """
+        Ejecuta una devolución parcial a proveedor sobre una compra recibida/completada:
+        - Emite Nota Crédito vinculada a la Factura de Compra.
+        - Descuenta stock mediante InventoryService.register_exit() (Kardex).
+        - Reduce el saldo pendiente de Cuentas por Pagar o registra ingreso por reembolso.
+        """
+        from apps.core.exceptions.custom_exceptions import PurchaseNotFoundException
+        from apps.invoices.dto.note_dto import CreditNoteCreateDTO
+        from apps.invoices.models import Invoice
+        from apps.invoices.services.adjustment_note_helper import (
+            build_partial_return_items,
+        )
+        from apps.invoices.services.credit_note_service import CreditNoteService
+        from apps.purchases.selectors.purchase_payable_selector import (
+            PurchasePayableSelector,
+        )
+
+        qs = Purchase.objects.select_for_update().filter(
+            pk=purchase_id, is_active=True
+        )
+        if company_id is not None:
+            qs = qs.filter(company_id=company_id)
+        try:
+            purchase = qs.get()
+        except Purchase.DoesNotExist as exc:
+            raise PurchaseNotFoundException() from exc
+
+        if purchase.status not in (
+            Purchase.Status.RECEIVED,
+            Purchase.Status.COMPLETED,
+        ):
+            raise InvalidPurchaseTransitionException(
+                "Solo se permiten devoluciones de mercancía en compras ya recibidas o completadas."
+            )
+
+        origin_invoice = (
+            Invoice.objects.select_for_update(of=("self",))
+            .filter(
+                purchase=purchase,
+                document_type=Invoice.DocumentType.PURCHASE_INVOICE,
+                status=Invoice.Status.ISSUED,
+                is_active=True,
+            )
+            .order_by("id")
+            .first()
+        )
+        if origin_invoice is None:
+            raise ValidationError(
+                "La compra debe contar con una Factura de Compra emitida (PURCHASE_INVOICE) para emitir la Nota Crédito de devolución."
+            )
+
+        note_items, concept = build_partial_return_items(
+            origin_invoice=origin_invoice,
+            requested_items=items,
+        )
+
+        result = CreditNoteService.create_and_issue(
+            CreditNoteCreateDTO(
+                origin_invoice_id=origin_invoice.pk,
+                reason=reason,
+                note_concept=concept,
+                affects_inventory=True,
+                refund=refund,
+                refund_method=refund_method,
+                cash_session_id=cash_session_id,
+                financial_account_id=financial_account_id,
+                items=note_items,
+                company_id=purchase.company_id,
+            ),
+            user=user,
+        )
+
+        PurchasePayableSelector.attach_payable_metadata([purchase])
+        pay_info = getattr(purchase, "_cached_payable_info", {})
+
+        return {
+            "purchase_id": purchase.id_purchase,
+            "origin_invoice_id": origin_invoice.pk,
+            "origin_invoice_number": origin_invoice.invoice_number,
+            "credit_note": result["credit_note"],
+            "inventory_movements": result["inventory_movements"],
+            "refund_summary": result["refund_summary"],
+            "payable_summary": {
+                "original_total": str(purchase.total),
+                "total_paid": str(pay_info.get("total_paid", "0.00")),
+                "pending_balance": str(pay_info.get("pending_balance", "0.00")),
+                "financial_status": pay_info.get("financial_status", ""),
+            },
+        }

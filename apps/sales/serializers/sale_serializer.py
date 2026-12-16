@@ -545,3 +545,45 @@ class SalePaymentReverseSerializer(serializers.Serializer):
                 "Debe indicar un motivo de al menos 5 caracteres para reversar el recaudo."
             )
         return cleaned
+
+
+class PartialReturnItemSerializer(serializers.Serializer):
+    product_id = serializers.IntegerField(required=True)
+    quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=True,
+        min_value=Decimal("0.01"),
+    )
+
+
+class PartialReturnSerializer(serializers.Serializer):
+    """Serializer para devoluciones parciales de productos sobre ventas o compras."""
+
+    items = PartialReturnItemSerializer(many=True, required=True, allow_empty=False)
+    reason = serializers.CharField(max_length=255, required=True, allow_blank=False)
+    refund = serializers.BooleanField(required=False, default=False)
+    refund_method = serializers.ChoiceField(
+        choices=Sale.PaymentMethod.choices,
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    cash_session_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    financial_account_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+
+    def validate_reason(self, value: str) -> str:
+        cleaned = (value or "").strip()
+        if len(cleaned) < 5:
+            raise serializers.ValidationError(
+                "Debe indicar un motivo de al menos 5 caracteres para la devolución."
+            )
+        return cleaned

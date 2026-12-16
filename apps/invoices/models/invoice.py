@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
 from simple_history.models import HistoricalRecords
@@ -10,7 +11,8 @@ from apps.invoices.models.invoice_template import InvoiceTemplate
 
 class Invoice(TenantModel):
     """
-    Modelo que representa una factura o documento empresarial (compra/venta).
+    Modelo que representa una factura o documento empresarial (compra/venta)
+    y notas de ajuste financiero/comercial (Notas Crédito y Notas Débito).
     """
 
     class Status(models.TextChoices):
@@ -22,6 +24,18 @@ class Invoice(TenantModel):
         PURCHASE_INVOICE = "PURCHASE_INVOICE", "Factura de Compra"
         SALE_INVOICE = "SALE_INVOICE", "Factura de Venta"
         POS_TICKET = "POS_TICKET", "Ticket POS"
+        CREDIT_NOTE = "CREDIT_NOTE", "Nota Crédito"
+        DEBIT_NOTE = "DEBIT_NOTE", "Nota Débito"
+
+    class NoteConcept(models.TextChoices):
+        PARTIAL_RETURN = "PARTIAL_RETURN", "Devolución parcial"
+        FULL_RETURN = "FULL_RETURN", "Devolución total"
+        VALUE_DISCOUNT = "VALUE_DISCOUNT", "Descuento o rebaja de valor"
+        PRICE_CORRECTION = "PRICE_CORRECTION", "Corrección de precio o cantidad"
+        TAX_ADJUSTMENT = "TAX_ADJUSTMENT", "Ajuste de impuestos"
+        DEBIT_CHARGE = "DEBIT_CHARGE", "Cargo adicional / incremento"
+        INTEREST_CHARGE = "INTEREST_CHARGE", "Intereses o gastos"
+        OTHER = "OTHER", "Otro ajuste"
 
     invoice_number = models.CharField(
         max_length=50,
@@ -77,6 +91,54 @@ class Invoice(TenantModel):
         blank=True,
         related_name="invoices",
         verbose_name="Venta relacionada",
+    )
+
+    origin_invoice = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="adjustment_notes",
+        verbose_name="Documento origen",
+        help_text="Factura o ticket original ajustado por una Nota Crédito o Nota Débito.",
+    )
+
+    adjustment_reason = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        verbose_name="Motivo de ajuste",
+    )
+
+    note_concept = models.CharField(
+        max_length=40,
+        choices=NoteConcept.choices,
+        blank=True,
+        default="",
+        verbose_name="Concepto de nota",
+    )
+
+    affects_inventory = models.BooleanField(
+        default=False,
+        verbose_name="Afecta inventario",
+    )
+
+    refunded_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+        verbose_name="Monto reembolsado",
+        help_text="Importe efectivamente devuelto al tercero por tesorería/caja desde esta nota crédito.",
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_invoices",
+        verbose_name="Usuario emisor",
     )
 
     subtotal = models.DecimalField(
@@ -188,6 +250,7 @@ class Invoice(TenantModel):
             ),
             models.Index(fields=["purchase"], name="invoice_purchase_idx"),
             models.Index(fields=["sale"], name="invoice_sale_idx"),
+            models.Index(fields=["origin_invoice"], name="invoice_origin_idx"),
         ]
 
         constraints = [
@@ -201,6 +264,15 @@ class Invoice(TenantModel):
                     | models.Q(purchase__isnull=True, sale__isnull=False)
                 ),
                 name="invoice_exactly_one_origin",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(
+                        document_type__in=["CREDIT_NOTE", "DEBIT_NOTE"]
+                    )
+                    | models.Q(origin_invoice__isnull=False)
+                ),
+                name="invoice_note_requires_origin",
             ),
         ]
 

@@ -28,6 +28,9 @@ from apps.finance.dto.financial_dto import FinancialMovementCreateDTO
 from apps.finance.models.financial_account import FinancialAccount
 from apps.finance.models.financial_movement import FinancialMovement
 from apps.finance.services.financial_movement_service import FinancialMovementService
+from apps.invoices.selectors.invoice_adjustment_selector import (
+    InvoiceAdjustmentSelector,
+)
 from apps.sales.dto.sale_dto import SalePayDto
 from apps.sales.models.sale import Sale
 
@@ -272,8 +275,16 @@ class SalePaymentService:
         payment_method = cls._validate_collection_method(dto.payment_method)
         sale = cls._resolve_and_lock_sale(sale_id, company_id=company_id)
 
-        already_paid = cls._get_paid_total(sale.pk)
-        pending_balance = sale.total - already_paid
+        raw_paid = cls._get_paid_total(sale.pk)
+        adj = InvoiceAdjustmentSelector.get_single_sale_adjustments(sale.pk)
+        effective_total = max(
+            Decimal("0.00"),
+            (sale.total or Decimal("0.00"))
+            - adj["credit_notes_total"]
+            + adj["debit_notes_total"],
+        )
+        already_paid = max(Decimal("0.00"), raw_paid - adj["refunded_notes_total"])
+        pending_balance = effective_total - already_paid
         if pending_balance <= Decimal("0.00"):
             raise ValidationError("Esta venta ya se encuentra pagada en su totalidad.")
         if amount > pending_balance:
@@ -653,14 +664,22 @@ class SalePaymentService:
                 "-created_at"
             )
         )
-        total_paid = sum(
+        raw_paid = sum(
             (p.amount for p in payments if p.status == PaymentStatus.COMPLETED),
             Decimal("0.00"),
         )
+        adj = InvoiceAdjustmentSelector.get_single_sale_adjustments(sale.pk)
+        effective_total = max(
+            Decimal("0.00"),
+            (sale.total or Decimal("0.00"))
+            - adj["credit_notes_total"]
+            + adj["debit_notes_total"],
+        )
+        total_paid = max(Decimal("0.00"), raw_paid - adj["refunded_notes_total"])
         pending_balance = (
             Decimal("0.00")
             if sale.status == Sale.SaleStatus.CANCELLED
-            else max(Decimal("0.00"), sale.total - total_paid)
+            else max(Decimal("0.00"), effective_total - total_paid)
         )
 
         due_dates = [
@@ -680,7 +699,10 @@ class SalePaymentService:
         if sale.status == Sale.SaleStatus.CANCELLED:
             has_refund = any(p.status == PaymentStatus.REFUNDED for p in payments)
             financial_status = "REFUNDED" if has_refund else "CANCELLED"
-        elif pending_balance <= Decimal("0.00") and sale.total > Decimal("0.00"):
+        elif pending_balance <= Decimal("0.00") and (
+            effective_total > Decimal("0.00")
+            or adj["credit_notes_total"] > Decimal("0.00")
+        ):
             financial_status = "PAID"
         elif total_paid > Decimal("0.00"):
             financial_status = "PARTIAL"
@@ -698,7 +720,10 @@ class SalePaymentService:
             "payment_method": sale.payment_method,
             "due_date": str(due_date) if due_date else None,
             "is_overdue": is_overdue,
-            "total_sale": str(sale.total),
+            "total_sale": str(effective_total),
+            "original_total": str(sale.total),
+            "credit_notes_total": str(adj["credit_notes_total"]),
+            "debit_notes_total": str(adj["debit_notes_total"]),
             "total_paid": str(total_paid),
             "pending_balance": str(pending_balance),
             "financial_status": financial_status,

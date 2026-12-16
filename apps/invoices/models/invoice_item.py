@@ -23,8 +23,17 @@ class InvoiceItem(BaseModel):
     product = models.ForeignKey(
         "products.Product",
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="invoice_items",
         verbose_name="Producto",
+    )
+
+    description = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        verbose_name="Descripción / Concepto",
     )
 
     quantity = models.DecimalField(
